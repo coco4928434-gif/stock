@@ -1,0 +1,197 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { api } from "./api";
+import type { UserPublic } from "./types";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  save: vi.fn(),
+  open: vi.fn(),
+}));
+
+vi.mock("./api", async () => {
+  const actual = await vi.importActual<typeof import("./api")>("./api");
+  return {
+    ...actual,
+    api: {
+      getAuthStatus: vi.fn(),
+      setupInitialAdmin: vi.fn(),
+      login: vi.fn(),
+      logout: vi.fn(),
+      getNtpTimeStatus: vi.fn(),
+      getDashboardStats: vi.fn(),
+      listProducts: vi.fn(),
+      listLowStockProducts: vi.fn(),
+      listStockPage: vi.fn(),
+      addProduct: vi.fn(),
+      editProduct: vi.fn(),
+      deleteProduct: vi.fn(),
+      stockIn: vi.fn(),
+      stockOut: vi.fn(),
+      listUsers: vi.fn(),
+      addUser: vi.fn(),
+      changeUserPassword: vi.fn(),
+      changeUserRole: vi.fn(),
+      changeUserAvatar: vi.fn(),
+      deleteUser: vi.fn(),
+      listLogs: vi.fn(),
+      exportLogsXlsx: vi.fn(),
+      exportStockXlsx: vi.fn(),
+      getDbInfo: vi.fn(),
+      backupDatabase: vi.fn(),
+      restoreDatabaseFile: vi.fn(),
+      exportBackupJson: vi.fn(),
+      restoreBackupJson: vi.fn(),
+      openDbFolder: vi.fn(),
+    },
+  };
+});
+
+const mockedApi = vi.mocked(api);
+
+const adminUser: UserPublic = {
+  id: 1,
+  username: "admin",
+  role: "admin",
+  is_active: true,
+  is_locked: false,
+  avatar_data_url: null,
+  created_at: "2026-12-05T14:00:00+07:00",
+  updated_at: "2026-12-05T14:00:00+07:00",
+};
+
+const staffUser: UserPublic = {
+  id: 2,
+  username: "staff01",
+  role: "user",
+  is_active: true,
+  is_locked: false,
+  avatar_data_url: null,
+  created_at: "2026-12-05T14:00:00+07:00",
+  updated_at: "2026-12-05T14:00:00+07:00",
+};
+
+const sampleItems = [
+  {
+    id: 1,
+    item_code: "ITM-001",
+    name: "กระดาษ A4",
+    description: "80 แกรม ชั้น A1",
+    unit: "รีม",
+    min_qty: 15,
+    image_data_url: null,
+    quantity: 10,
+    created_at: "2026-12-05T14:00:00+07:00",
+    updated_at: "2026-12-05T14:00:00+07:00",
+  },
+];
+
+describe("StockFlow TH UI v2", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    mockedApi.getNtpTimeStatus.mockResolvedValue({
+      timestamp: "2026-12-05T14:30:00+07:00",
+      display_timestamp: "2026-12-05 14:30:00",
+      time_source: "NTP",
+      offset_ms: 0,
+    });
+    mockedApi.getDashboardStats.mockResolvedValue({
+      active_products: 1,
+      max_products: 1000,
+      total_logs: 2,
+      max_logs: 9999999,
+      near_log_limit: false,
+      total_stock_units: 10,
+      low_stock_count: 1,
+      last_backup_at: "2026-12-05T14:00:00+07:00",
+    });
+    mockedApi.listProducts.mockResolvedValue({
+      items: sampleItems,
+      active_count: 1,
+      max_limit: 1000,
+    });
+    mockedApi.listLowStockProducts.mockResolvedValue(sampleItems);
+  });
+
+  it("shows initial admin setup when no non-locked users exist", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: true,
+      current_user: null,
+    });
+
+    render(<App />);
+    expect(
+      await screen.findByText("เปิดโปรแกรมครั้งแรก: ตั้งค่า Admin")
+    ).toBeInTheDocument();
+  });
+
+  it("locks Admin-only menus 5, 6, and 7 for standard user role", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: staffUser,
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    expect(screen.getByRole("button", { name: /5\. บัญชีผู้ใช้/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /6\. บันทึกประวัติ/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /7\. สำรอง \/ กู้คืนข้อมูล/i })).toBeDisabled();
+  });
+
+  it("switches between TH and EN and shows Low Stock restock shortcut", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+
+    render(<App />);
+    await screen.findByText("ของใช้ที่ใกล้หมด");
+
+    fireEvent.click(screen.getByRole("button", { name: /TH \/ EN/i }));
+    expect(await screen.findByText("Low Stock Items")).toBeInTheDocument();
+
+    // Restock shortcut navigates to 2. Stock In with item selected
+    fireEvent.click(screen.getByRole("button", { name: "Restock" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "2. Stock In" })
+    ).toBeInTheDocument();
+  });
+
+  it("navigates to Stock Out card grid, blocks over-withdrawal, and opens ConfirmModal for valid withdrawal", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /3\. ตัดของ/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: "3. ตัดของ" });
+
+    // Select product card
+    fireEvent.click(screen.getByText("กระดาษ A4"));
+    const qtyInput = screen.getByPlaceholderText("กรอกจำนวน เช่น 5");
+    fireEvent.change(qtyInput, { target: { value: "25" } });
+
+    expect(
+      await screen.findByText(/สินค้าไม่พอ! คงเหลือเพียง 10 รีม/)
+    ).toBeInTheDocument();
+
+    const submitBtn = screen.getByRole("button", {
+      name: /ยืนยันตัดของและลงประวัติ/i,
+    });
+    expect(submitBtn).toBeDisabled();
+
+    // Valid withdrawal triggers confirmation modal first
+    fireEvent.change(qtyInput, { target: { value: "3" } });
+    fireEvent.click(submitBtn);
+    expect(await screen.findByText("ทวนซ้ำก่อนตัดของ")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(mockedApi.stockOut).not.toHaveBeenCalled();
+    });
+  });
+});

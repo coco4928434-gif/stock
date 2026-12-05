@@ -1,0 +1,166 @@
+@import "@fontsource/prompt/500.css";
+@import "@fontsource/prompt/600.css";
+@import "@fontsource/sarabun/400.css";
+@import "@fontsource/sarabun/500.css";
+@import "@fontsource/sarabun/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "material-symbols/outlined.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Text Size Scaling (ก / ก+ / ก++ or A / A+ / A++) */
+html[data-font-scale="normal"] {
+  font-size: 10px;
+  --fs-base: 10px;
+  --fs-sm: 9px;
+  --fs-h-sm: 13px;
+  --fs-h-md: 15px;
+  --fs-h-lg: 18px;
+}
+
+html[data-font-scale="large"] {
+  font-size: 14px;
+  --fs-base: 14px;
+  --fs-sm: 12px;
+  --fs-h-sm: 17px;
+  --fs-h-md: 20px;
+  --fs-h-lg: 24px;
+}
+
+html[data-font-scale="xlarge"] {
+  font-size: 16px;
+  --fs-base: 16px;
+  --fs-sm: 14px;
+  --fs-h-sm: 19px;
+  --fs-h-md: 22px;
+  --fs-h-lg: 26px;
+}
+
+html[data-font-scale] body,
+html[data-font-scale] input,
+html[data-font-scale] select,
+html[data-font-scale] textarea,
+html[data-font-scale] .text-body-md,
+html[data-font-scale] .text-label-lg,
+html[data-font-scale] .text-mono-md {
+  font-size: var(--fs-base) !important;
+  line-height: 1.5 !important;
+}
+
+html[data-font-scale] .text-body-sm,
+html[data-font-scale] .text-label-sm,
+html[data-font-scale] .text-mono-sm {
+  font-size: var(--fs-sm) !important;
+  line-height: 1.45 !important;
+}
+
+html[data-font-scale] .text-headline-sm {
+  font-size: var(--fs-h-sm) !important;
+  line-height: 1.35 !important;
+}
+
+html[data-font-scale] .text-headline-md {
+  font-size: var(--fs-h-md) !important;
+  line-height: 1.35 !important;
+}
+
+html[data-font-scale] .text-headline-lg {
+  font-size: var(--fs-h-lg) !important;
+  line-height: 1.3 !important;
+}
+
+input:not([type="file"]):not([type="checkbox"]):not([type="radio"]),
+select,
+button[type="submit"],
+.nav-btn {
+  min-height: 44px;
+}
+
+/* Dark Mode Theme Overrides matching code.html */
+html.dark body {
+  @apply bg-dark-surface text-dark-on-surface;
+}
+html.dark .bg-light-surface {
+  @apply bg-dark-surface;
+}
+html.dark .bg-light-surface-container-lowest {
+  @apply bg-dark-surface-container-lowest;
+}
+html.dark .bg-light-surface-container-low {
+  @apply bg-dark-surface-container-low;
+}
+html.dark .bg-light-surface-container {
+  @apply bg-dark-surface-container;
+}
+html.dark .bg-light-surface-variant {
+  @apply bg-dark-surface-variant;
+}
+html.dark .text-light-on-surface {
+  @apply text-dark-on-surface;
+}
+html.dark .text-light-on-surface-variant {
+  @apply text-dark-on-surface-variant;
+}
+html.dark .text-light-primary {
+  @apply text-dark-primary;
+}
+html.dark .bg-light-primary {
+  @apply bg-dark-primary text-dark-on-primary;
+}
+html.dark .text-light-on-primary {
+  @apply text-dark-on-primary;
+}
+html.dark .border-light-outline-variant {
+  @apply border-dark-outline-variant;
+}
+html.dark .border-light-outline {
+  @apply border-dark-outline;
+}
+html.dark .divide-light-outline-variant > :not([hidden]) ~ :not([hidden]) {
+  @apply border-dark-outline-variant;
+}
+html.dark input,
+html.dark select,
+html.dark textarea {
+  @apply bg-dark-surface-container-low text-dark-on-surface border-dark-outline;
+}
+
+/* A4 Print Support */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #print-report-paper,
+  #print-report-paper * {
+    visibility: visible !important;
+  }
+  #print-report-paper {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+}

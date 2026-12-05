@@ -1,0 +1,634 @@
+import { ChangeEvent, FormEvent, useMemo, useRef, useState } from "react";
+import { api, extractErrorMessage } from "../api";
+import { getT, UNIT_OPTIONS } from "../i18n";
+import type { Lang, ProductDto } from "../types";
+import { ConfirmModal } from "./ConfirmModal";
+import { ProductThumb } from "./ProductThumb";
+
+interface ItemsViewProps {
+  items: ProductDto[];
+  activeCount: number;
+  maxLimit: number;
+  lang: Lang;
+  onRefresh: () => Promise<void>;
+  onToast: (msg: string, type?: "success" | "error") => void;
+}
+
+export function ItemsView({
+  items,
+  activeCount,
+  maxLimit,
+  lang,
+  onRefresh,
+  onToast,
+}: ItemsViewProps) {
+  const t = getT(lang);
+  const isEn = lang === "en";
+
+  const [itemCode, setItemCode] = useState("");
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [unitSelect, setUnitSelect] = useState("ชิ้น");
+  const [customUnit, setCustomUnit] = useState("");
+  const [minQtyInput, setMinQtyInput] = useState("");
+  const [search, setSearch] = useState("");
+  const [imageBytes, setImageBytes] = useState<number[] | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [imageMeta, setImageMeta] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Edit Modal state
+  const [editingItem, setEditingItem] = useState<ProductDto | null>(null);
+  const [editCode, setEditCode] = useState("");
+  const [editName, setEditName] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+  const [editUnit, setEditUnit] = useState("ชิ้น");
+  const [editMinQty, setEditMinQty] = useState("5");
+  const [editImageBytes, setEditImageBytes] = useState<number[] | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Delete ConfirmModal state
+  const [deletingTarget, setDeletingTarget] = useState<ProductDto | null>(null);
+
+  const isAtLimit = activeCount >= maxLimit;
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.item_code.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q)
+    );
+  }, [items, search]);
+
+  async function readImageFile(
+    e: ChangeEvent<HTMLInputElement>,
+    onLoaded: (bytes: number[], dataUrl: string | null, meta: string) => void
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const bytes = Array.from(new Uint8Array(buffer));
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === "string" ? reader.result : null;
+        onLoaded(
+          bytes,
+          result,
+          `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`
+        );
+      };
+      reader.readAsDataURL(file);
+    } catch {
+      onToast(isEn ? "Cannot read selected image" : "ไม่สามารถอ่านไฟล์รูปภาพที่เลือกได้", "error");
+    }
+  }
+
+  async function handleAddSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (isAtLimit) {
+      onToast(
+        isEn
+          ? `Limit reached (${maxLimit} items)`
+          : `ไม่สามารถเพิ่มได้: มีครบขีดจำกัด ${maxLimit.toLocaleString()} รายการแล้ว`,
+        "error"
+      );
+      return;
+    }
+    if (!name.trim()) return;
+
+    const resolvedUnit =
+      unitSelect === "__custom__" ? customUnit.trim() || "ชิ้น" : unitSelect;
+    const parsedMin = Number.parseInt(minQtyInput, 10);
+    const minQty = Number.isInteger(parsedMin) && parsedMin >= 1 ? parsedMin : 5;
+
+    setSubmitting(true);
+    try {
+      const created = await api.addProduct(
+        itemCode.trim(),
+        name.trim(),
+        description.trim(),
+        resolvedUnit,
+        minQty,
+        imageBytes
+      );
+      setItemCode("");
+      setName("");
+      setDescription("");
+      setUnitSelect("ชิ้น");
+      setCustomUnit("");
+      setMinQtyInput("");
+      setImageBytes(null);
+      setPreviewUrl(null);
+      setImageMeta("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      await onRefresh();
+      onToast(
+        isEn
+          ? `Added "${created.name}" (${created.unit}) successfully`
+          : `เพิ่มของใช้ "${created.name}" (หน่วย: ${created.unit}) เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      onToast(extractErrorMessage(err), "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function openEditModal(item: ProductDto) {
+    setEditingItem(item);
+    setEditCode(item.item_code);
+    setEditName(item.name);
+    setEditDesc(item.description);
+    setEditUnit(item.unit);
+    setEditMinQty(String(item.min_qty));
+    setEditImageBytes(null);
+  }
+
+  async function handleSaveEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingItem || !editName.trim()) return;
+    const parsedMin = Number.parseInt(editMinQty, 10);
+    const minQty = Number.isInteger(parsedMin) && parsedMin >= 1 ? parsedMin : 5;
+
+    setSavingEdit(true);
+    try {
+      const updated = await api.editProduct(
+        editingItem.id,
+        editCode.trim(),
+        editName.trim(),
+        editDesc.trim(),
+        editUnit.trim() || "ชิ้น",
+        minQty,
+        editImageBytes
+      );
+      setEditingItem(null);
+      await onRefresh();
+      onToast(
+        isEn
+          ? `Updated "${updated.name}" successfully`
+          : `อัปเดตข้อมูล "${updated.name}" เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      onToast(extractErrorMessage(err), "error");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function requestDelete(item: ProductDto) {
+    if (item.quantity > 0) {
+      onToast(
+        isEn
+          ? `Cannot delete "${item.name}": ${item.quantity} ${item.unit} still in stock`
+          : `ไม่สามารถลบ "${item.name}" ได้ เนื่องจากยังมีสต็อกคงเหลือ ${item.quantity} ${item.unit} (กรุณาตัดของออกให้เหลือ 0 ก่อน)`,
+        "error"
+      );
+      return;
+    }
+    setDeletingTarget(item);
+  }
+
+  async function confirmDelete() {
+    if (!deletingTarget) return;
+    const target = deletingTarget;
+    setDeletingTarget(null);
+    try {
+      await api.deleteProduct(target.id);
+      await onRefresh();
+      onToast(
+        isEn
+          ? `Deleted "${target.name}" and logged`
+          : `ลบของใช้ "${target.name}" และคืนโควตาเรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      onToast(extractErrorMessage(err), "error");
+    }
+  }
+
+  return (
+    <section className="flex flex-col gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+        {/* Add Item Form */}
+        <form
+          onSubmit={handleAddSubmit}
+          className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col gap-4"
+        >
+          <div className="flex items-center justify-between border-b border-light-outline-variant pb-3">
+            <h2 className="font-headline text-headline-sm text-light-on-surface">
+              {t.addItemTitle}
+            </h2>
+            <span
+              className={`font-mono text-mono-md px-2 py-0.5 rounded tabular-nums ${
+                isAtLimit
+                  ? "bg-light-error-container text-light-on-error-container"
+                  : "bg-light-surface-container text-light-primary"
+              }`}
+            >
+              {activeCount.toLocaleString()} / {maxLimit.toLocaleString()}
+            </span>
+          </div>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="font-label text-label-lg text-light-on-surface">
+              {t.itemCodeLabel}
+            </span>
+            <input
+              type="text"
+              value={itemCode}
+              onChange={(e) => setItemCode(e.target.value)}
+              placeholder={t.itemCodePh}
+              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="font-label text-label-lg text-light-on-surface">
+              {t.itemNameLabel}
+            </span>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t.itemNamePh}
+              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="font-label text-label-lg text-light-on-surface">
+              {t.itemDescLabel}
+            </span>
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={t.itemDescPh}
+              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            />
+          </label>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="item-unit-select" className="font-label text-label-lg text-light-on-surface">
+              {t.itemUnitLabel}
+            </label>
+            <select
+              id="item-unit-select"
+              value={unitSelect}
+              onChange={(e) => setUnitSelect(e.target.value)}
+              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            >
+              {UNIT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {isEn ? opt.labelEn : opt.labelTh}
+                </option>
+              ))}
+              <option value="__custom__">{t.itemUnitCustomOpt}</option>
+            </select>
+            {unitSelect === "__custom__" && (
+              <input
+                type="text"
+                value={customUnit}
+                onChange={(e) => setCustomUnit(e.target.value)}
+                placeholder={t.itemUnitPh}
+                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              />
+            )}
+          </div>
+
+          <label className="flex flex-col gap-1.5">
+            <span className="font-label text-label-lg text-light-on-surface">
+              {t.itemMinLabel}
+            </span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={minQtyInput}
+              onChange={(e) => setMinQtyInput(e.target.value)}
+              placeholder={t.itemMinPh}
+              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            />
+          </label>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="font-label text-label-lg text-light-on-surface">
+              {t.itemImageLabel}
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".jpg,.jpeg,.png,.webp,.bmp,.gif,image/*"
+              onChange={(e) =>
+                readImageFile(e, (bytes, url, meta) => {
+                  setImageBytes(bytes);
+                  setPreviewUrl(url);
+                  setImageMeta(meta);
+                })
+              }
+              className="w-full text-body-sm text-light-on-surface-variant file:mr-3 file:py-2 file:px-3 file:rounded file:border file:border-light-outline-variant file:bg-light-surface-container-low file:text-light-on-surface file:font-label file:text-label-sm hover:file:bg-light-surface-container"
+            />
+            <p className="text-body-sm text-light-on-surface-variant">{t.itemImageHint}</p>
+            {previewUrl && (
+              <div className="mt-1 p-2 rounded border border-light-outline-variant bg-light-surface-container-low flex items-center gap-3">
+                <img
+                  src={previewUrl}
+                  alt="Preview"
+                  className="w-14 h-14 object-cover rounded border border-light-outline-variant shrink-0"
+                />
+                <div className="font-mono text-mono-sm text-light-on-surface-variant break-all">
+                  {imageMeta}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={isAtLimit || submitting}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
+              add_circle
+            </span>
+            <span>
+              {isAtLimit
+                ? isEn
+                  ? `Limit ${maxLimit} reached`
+                  : `ครบขีดจำกัด ${maxLimit.toLocaleString()} รายการแล้ว`
+                : submitting
+                  ? isEn
+                    ? "Saving..."
+                    : "กำลังบันทึก..."
+                  : t.addItemBtn}
+            </span>
+          </button>
+        </form>
+
+        {/* Existing Items Table */}
+        <div className="lg:col-span-2 bg-light-surface-container-lowest border border-light-outline-variant rounded overflow-hidden">
+          <div className="px-5 py-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-headline text-headline-sm text-light-on-surface">
+                {t.existingItemsTitle}
+              </h2>
+              <span className="text-body-sm text-light-on-surface-variant">
+                {t.autoLogNote}
+              </span>
+            </div>
+            <div className="relative w-full sm:w-64">
+              <span
+                className="material-symbols-outlined text-headline-sm text-light-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              >
+                search
+              </span>
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t.searchItemsPh}
+                className="w-full rounded border border-light-outline-variant bg-light-surface-container-low pl-9 pr-3 py-1.5 text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-light-surface-container-low border-b border-light-outline-variant">
+                <tr>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                    {t.thPhoto}
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                    {t.thItemName}
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.thRemaining}
+                  </th>
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
+                    {t.thManage}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant">
+                {filteredItems.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={4}
+                      className="px-4 py-10 text-center text-body-md text-light-on-surface-variant"
+                    >
+                      {items.length === 0
+                        ? isEn
+                          ? "No supplies yet. Add your first supply on the left."
+                          : "ยังไม่มีรายการของใช้ กรุณาเพิ่มของใช้ทางด้านซ้าย"
+                        : isEn
+                          ? "No matching items"
+                          : "ไม่พบรายการที่ตรงกับคำค้นหา"}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredItems.map((item) => (
+                    <tr key={item.id} className="hover:bg-light-surface-container-low">
+                      <td className="px-4 py-3">
+                        <ProductThumb src={item.image_data_url} alt={item.name} sizeClass="w-11 h-11" />
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-body-md text-light-on-surface">
+                          {item.name}
+                        </div>
+                        <div className="text-body-sm text-light-on-surface-variant font-mono">
+                          {item.item_code} · &lt; {item.min_qty} {item.unit}
+                          {item.description ? ` · ${item.description}` : ""}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono text-mono-md text-light-primary tabular-nums whitespace-nowrap">
+                        {item.quantity.toLocaleString()} {item.unit}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm"
+                          >
+                            <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                              edit
+                            </span>
+                            <span>{t.dynEdit}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestDelete(item)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border font-label text-label-sm transition-colors duration-state-change ${
+                              item.quantity > 0
+                                ? "border-light-outline-variant text-light-outline hover:bg-light-surface-container"
+                                : "border-light-outline-variant text-light-error hover:bg-light-error-container"
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                              delete
+                            </span>
+                            <span>{t.dynDelete}</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Edit Item Modal */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 bg-light-inverse-surface/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEdit}
+            className="w-full max-w-lg bg-light-surface-container-lowest border border-light-outline-variant rounded p-6 flex flex-col gap-4"
+          >
+            <div className="flex items-center justify-between border-b border-light-outline-variant pb-3">
+              <h3 className="font-headline text-headline-md text-light-on-surface">
+                {isEn ? `Edit Item: ${editingItem.name}` : `แก้ไขของใช้: ${editingItem.name}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="text-light-on-surface-variant hover:text-light-on-surface"
+                aria-label="Close"
+              >
+                <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-on-surface">
+                  {t.itemCodeLabel}
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editCode}
+                  onChange={(e) => setEditCode(e.target.value)}
+                  className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-on-surface">
+                  {t.itemUnitLabel}
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editUnit}
+                  onChange={(e) => setEditUnit(e.target.value)}
+                  className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                />
+              </label>
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">
+                {t.itemNameLabel}
+              </span>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">
+                {t.itemDescLabel}
+              </span>
+              <input
+                type="text"
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">
+                {t.itemMinLabel}
+              </span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                required
+                value={editMinQty}
+                onChange={(e) => setEditMinQty(e.target.value)}
+                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="font-label text-label-sm text-light-on-surface">
+                {isEn ? "Replace Photo (Optional)" : "เปลี่ยนรูปภาพ (ไม่บังคับ)"}
+              </span>
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,.bmp,.gif,image/*"
+                onChange={(e) =>
+                  readImageFile(e, (bytes) => setEditImageBytes(bytes))
+                }
+                className="w-full text-body-sm text-light-on-surface-variant file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-light-outline-variant file:bg-light-surface-container-low file:text-light-on-surface file:font-label file:text-label-sm"
+              />
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="px-4 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface"
+              >
+                {isEn ? "Cancel" : "ยกเลิก"}
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm disabled:opacity-50"
+              >
+                {savingEdit ? (isEn ? "Saving..." : "กำลังบันทึก...") : isEn ? "Save Changes" : "บันทึกการแก้ไข"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(deletingTarget)}
+        lang={lang}
+        tone="danger"
+        title={isEn ? "Confirm Item Deletion" : "ยืนยันการลบของใช้"}
+        message={
+          deletingTarget
+            ? isEn
+              ? `Remove "${deletingTarget.name}" (${deletingTarget.item_code}) from active items?\n(This action will be recorded in the activity log)`
+              : `ต้องการลบ "${deletingTarget.name}" (${deletingTarget.item_code}) ออกจากรายการหรือไม่?\n(การลบจะถูกบันทึกในประวัติและคืนโควตา)`
+            : ""
+        }
+        confirmText={isEn ? "Delete Item" : "ลบของใช้"}
+        onConfirm={confirmDelete}
+        onCancel={() => setDeletingTarget(null)}
+      />
+    </section>
+  );
+}
