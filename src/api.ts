@@ -36,8 +36,20 @@ export const api = {
 
   listProducts: () => invoke<ProductsResponse>("list_products"),
   listLowStockProducts: () => invoke<ProductDto[]>("list_low_stock_products"),
-  listStockPage: (page: number, pageSize: number, search: string, lowOnly: boolean) =>
-    invoke<StockPageResponse>("list_stock_page", { page, pageSize, search, lowOnly }),
+  listStockPage: (
+    page: number,
+    pageSize: number,
+    search: string,
+    lowOnly: boolean,
+    expiringOnly = false
+  ) =>
+    invoke<StockPageResponse>("list_stock_page", {
+      page,
+      pageSize,
+      search,
+      lowOnly,
+      expiringOnly,
+    }),
   addProduct: (
     itemCode: string,
     name: string,
@@ -74,8 +86,20 @@ export const api = {
     }),
   deleteProduct: (productId: number) => invoke<void>("delete_product", { productId }),
 
-  stockIn: (productId: number, amount: number, note: string) =>
-    invoke<StockActionResult>("stock_in", { productId, amount, note }),
+  stockIn: (
+    productId: number,
+    amount: number,
+    note: string,
+    expiryDate?: string | null,
+    expiryWarnDays?: number | null
+  ) =>
+    invoke<StockActionResult>("stock_in", {
+      productId,
+      amount,
+      note,
+      expiryDate: expiryDate || null,
+      expiryWarnDays: expiryWarnDays ?? null,
+    }),
   stockOut: (productId: number, amount: number, note: string) =>
     invoke<StockActionResult>("stock_out", { productId, amount, note }),
 
@@ -110,8 +134,13 @@ export const api = {
     dateTo: string
   ) =>
     invoke<number>("export_logs_xlsx", { destPath, search, actionType, dateFrom, dateTo }),
-  exportStockXlsx: (destPath: string, search: string, lowOnly: boolean) =>
-    invoke<number>("export_stock_xlsx", { destPath, search, lowOnly }),
+  exportStockXlsx: (
+    destPath: string,
+    search: string,
+    lowOnly: boolean,
+    expiringOnly = false
+  ) =>
+    invoke<number>("export_stock_xlsx", { destPath, search, lowOnly, expiringOnly }),
 
   getDbInfo: () => invoke<DbInfo>("get_db_info"),
   backupDatabase: (destPath: string) =>

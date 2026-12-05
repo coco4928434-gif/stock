@@ -10,27 +10,35 @@ interface ItemsViewProps {
   activeCount: number;
   maxLimit: number;
   lang: Lang;
+  onInspectProduct: (item: ProductDto) => void;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, type?: "success" | "error") => void;
 }
+
+const PAGE_SIZE_OPTIONS = [10, 20, 30, 50] as const;
+const DEFAULT_PAGE_SIZE = 10;
 
 export function ItemsView({
   items,
   activeCount,
   maxLimit,
   lang,
+  onInspectProduct,
   onRefresh,
   onToast,
 }: ItemsViewProps) {
   const t = getT(lang);
   const isEn = lang === "en";
 
+  const [addPanelOpen, setAddPanelOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [unitSelect, setUnitSelect] = useState("ชิ้น");
   const [customUnit, setCustomUnit] = useState("");
   const [minQtyInput, setMinQtyInput] = useState("");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [imageBytes, setImageBytes] = useState<number[] | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [imageMeta, setImageMeta] = useState("");
@@ -78,6 +86,14 @@ export function ItemsView({
         item.description.toLowerCase().includes(q)
     );
   }, [items, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const pagedItems = useMemo(
+    () => filteredItems.slice(startIndex, startIndex + pageSize),
+    [filteredItems, startIndex, pageSize]
+  );
 
   async function readImageFile(
     e: ChangeEvent<HTMLInputElement>,
@@ -255,25 +271,39 @@ export function ItemsView({
   return (
     <section className="flex flex-col gap-6">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        {/* Add Item Form */}
-        <form
-          onSubmit={handleAddSubmit}
-          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-4"
-        >
-          <div className="flex items-center justify-between border-b border-light-outline-variant pb-3">
-            <h2 className="font-headline text-headline-sm text-light-on-surface">
-              {t.addItemTitle}
-            </h2>
-            <span
-              className={`font-mono text-mono-md px-2 py-0.5 rounded-md tabular-nums ${
-                isAtLimit
-                  ? "bg-light-error-container text-light-on-error-container"
-                  : "bg-light-surface-variant text-light-primary"
-              }`}
-            >
-              {activeCount.toLocaleString()} / {maxLimit.toLocaleString()}
-            </span>
-          </div>
+        {/* Add Item Form (collapsed by default, expands from left on click) */}
+        {addPanelOpen && (
+          <form
+            onSubmit={handleAddSubmit}
+            className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-4"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-light-outline-variant pb-3">
+              <h2 className="font-headline text-headline-sm text-light-on-surface">
+                {t.addItemTitle}
+              </h2>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`font-mono text-mono-md px-2 py-0.5 rounded-md tabular-nums ${
+                    isAtLimit
+                      ? "bg-light-error-container text-light-on-error-container"
+                      : "bg-light-surface-variant text-light-primary"
+                  }`}
+                >
+                  {activeCount.toLocaleString()} / {maxLimit.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddPanelOpen(false)}
+                  title={isEn ? "Collapse panel" : "พับเก็บฟอร์ม"}
+                  aria-label={isEn ? "Collapse panel" : "พับเก็บฟอร์ม"}
+                  className="p-1 rounded-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low transition-colors duration-state-change"
+                >
+                  <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
+                    chevron_left
+                  </span>
+                </button>
+              </div>
+            </div>
 
           <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-lg text-light-on-surface">
@@ -407,32 +437,73 @@ export function ItemsView({
             </span>
           </button>
         </form>
+        )}
 
         {/* Existing Items Table */}
-        <div className="lg:col-span-2 bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card overflow-hidden">
+        <div
+          className={`${
+            addPanelOpen ? "lg:col-span-2" : "lg:col-span-3"
+          } bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card overflow-hidden`}
+        >
           <div className="px-5 py-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-headline text-headline-sm text-light-on-surface">
-                {t.existingItemsTitle}
-              </h2>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="font-headline text-headline-sm text-light-on-surface">
+                  {t.existingItemsTitle}
+                </h2>
+                <span
+                  className={`font-mono text-mono-sm px-2 py-0.5 rounded-md tabular-nums ${
+                    isAtLimit
+                      ? "bg-light-error-container text-light-on-error-container"
+                      : "bg-light-surface-variant text-light-primary"
+                  }`}
+                >
+                  {activeCount.toLocaleString()} / {maxLimit.toLocaleString()}
+                </span>
+              </div>
               <span className="text-body-sm text-light-on-surface-variant">
                 {t.autoLogNote}
               </span>
             </div>
-            <div className="relative w-full sm:w-64">
-              <span
-                className="material-symbols-outlined text-headline-sm text-light-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
+            <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-64">
+                <span
+                  className="material-symbols-outlined text-headline-sm text-light-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                >
+                  search
+                </span>
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder={t.searchItemsPh}
+                  className="w-full rounded-lg border border-light-outline-variant bg-light-surface-container-low pl-9 pr-3 py-1.5 text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddPanelOpen((v) => !v)}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-label text-label-sm transition-all duration-state-change active:scale-[0.98] ${
+                  addPanelOpen
+                    ? "border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface"
+                    : "bg-light-primary text-light-on-primary hover:bg-light-primary-container"
+                }`}
               >
-                search
-              </span>
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t.searchItemsPh}
-                className="w-full rounded-lg border border-light-outline-variant bg-light-surface-container-low pl-9 pr-3 py-1.5 text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
-              />
+                <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                  {addPanelOpen ? "chevron_left" : "add_circle"}
+                </span>
+                <span>
+                  {addPanelOpen
+                    ? isEn
+                      ? "Hide Form"
+                      : "ซ่อนฟอร์ม"
+                    : t.addItemTitle}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -446,8 +517,8 @@ export function ItemsView({
                   <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
                     {t.thItemName}
                   </th>
-                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
-                    {t.thRemaining}
+                  <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant">
+                    {isEn ? "Unit & Alert" : "หน่วยนับ / เกณฑ์เตือน"}
                   </th>
                   <th className="px-4 py-3 font-label text-label-sm text-light-on-surface-variant text-right">
                     {t.thManage}
@@ -463,30 +534,39 @@ export function ItemsView({
                     >
                       {items.length === 0
                         ? isEn
-                          ? "No supplies yet. Add your first supply on the left."
-                          : "ยังไม่มีรายการของใช้ กรุณาเพิ่มของใช้ทางด้านซ้าย"
+                          ? 'No supplies yet. Click "Add New Supply" above to add your first item.'
+                          : 'ยังไม่มีรายการของใช้ กดปุ่ม "เพิ่มของใช้ใหม่" ด้านบนเพื่อเพิ่มรายการแรก'
                         : isEn
                           ? "No matching items"
                           : "ไม่พบรายการที่ตรงกับคำค้นหา"}
                     </td>
                   </tr>
                 ) : (
-                  filteredItems.map((item) => (
+                  pagedItems.map((item) => (
                     <tr key={item.id} className="hover:bg-light-surface-container-low">
                       <td className="px-4 py-3">
-                        <ProductThumb src={item.image_data_url} alt={item.name} sizeClass="w-11 h-11" />
+                        <ProductThumb
+                          src={item.image_data_url}
+                          alt={item.name}
+                          sizeClass="w-11 h-11"
+                          title={isEn ? "View details" : "คลิกดูรูปใหญ่และรายละเอียด"}
+                          onClick={() => onInspectProduct(item)}
+                        />
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-body-md text-light-on-surface">
                           {item.name}
                         </div>
-                        <div className="text-body-sm text-light-on-surface-variant font-mono">
-                          {item.item_code} · &lt; {item.min_qty} {item.unit}
-                          {item.description ? ` · ${item.description}` : ""}
-                        </div>
+                        {item.description && (
+                          <div className="text-body-sm text-light-on-surface-variant">
+                            {item.description}
+                          </div>
+                        )}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-mono-md text-light-primary tabular-nums whitespace-nowrap">
-                        {item.quantity.toLocaleString()} {item.unit}
+                      <td className="px-4 py-3 font-mono text-mono-sm text-light-on-surface-variant whitespace-nowrap">
+                        <span className="text-light-on-surface font-medium">{item.unit}</span>
+                        {" · "}
+                        {isEn ? `Alert < ${item.min_qty}` : `เตือน < ${item.min_qty}`}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -528,6 +608,64 @@ export function ItemsView({
                 )}
               </tbody>
             </table>
+          </div>
+
+          <div className="px-5 py-3.5 border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-body-sm text-light-on-surface-variant">
+                <span>{isEn ? "Show" : "แสดง"}</span>
+                <select
+                  aria-label={isEn ? "Items per page" : "จำนวนรายการต่อหน้า"}
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1.5 font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size} {isEn ? "/ page" : "รายการ/หน้า"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {filteredItems.length > 0 && (
+                <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
+                  {isEn
+                    ? `${startIndex + 1}–${Math.min(startIndex + pageSize, filteredItems.length)} of ${filteredItems.length.toLocaleString()}`
+                    : `${startIndex + 1}–${Math.min(startIndex + pageSize, filteredItems.length)} จาก ${filteredItems.length.toLocaleString()} รายการ`}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low text-light-on-surface font-label text-label-sm transition-colors duration-state-change disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                  chevron_left
+                </span>
+                <span>{t.prevPage}</span>
+              </button>
+              <span className="font-mono text-mono-sm px-3 py-1.5 rounded-lg bg-light-surface-container text-light-on-surface tabular-nums">
+                {t.dynPage} {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-colors duration-state-change disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span>{t.nextPage}</span>
+                <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                  chevron_right
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

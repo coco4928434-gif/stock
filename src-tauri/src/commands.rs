@@ -383,6 +383,7 @@ pub fn list_stock_page(
     page_size: usize,
     search: String,
     low_only: bool,
+    expiring_only: Option<bool>,
 ) -> Result<StockPageResponse, String> {
     let app = &state.0;
     let conn = app
@@ -390,7 +391,14 @@ pub fn list_stock_page(
         .lock()
         .map_err(|_| "Database lock error".to_string())?;
     verify_session_with_conn(app, &conn)?;
-    db::list_stock_page(&conn, page, page_size, &search, low_only)
+    db::list_stock_page(
+        &conn,
+        page,
+        page_size,
+        &search,
+        low_only,
+        expiring_only.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -495,6 +503,8 @@ pub async fn stock_in(
     product_id: i64,
     amount: i64,
     note: String,
+    expiry_date: Option<String>,
+    expiry_warn_days: Option<i64>,
 ) -> Result<StockActionResult, String> {
     let app = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
@@ -505,7 +515,16 @@ pub async fn stock_in(
             .lock()
             .map_err(|_| "Database lock error".to_string())?;
         verify_session_with_conn(&app, &conn)?;
-        db::stock_in(&mut conn, &user.username, product_id, amount, &note, &time_info)
+        db::stock_in(
+            &mut conn,
+            &user.username,
+            product_id,
+            amount,
+            &note,
+            expiry_date.as_deref(),
+            expiry_warn_days,
+            &time_info,
+        )
     })
     .await
     .map_err(|e| format!("เกิดข้อผิดพลาดระหว่างรับของเข้า: {e}"))?
@@ -741,6 +760,7 @@ pub async fn export_stock_xlsx(
     dest_path: String,
     search: String,
     low_only: bool,
+    expiring_only: Option<bool>,
 ) -> Result<usize, String> {
     let app = Arc::clone(&state.0);
     tauri::async_runtime::spawn_blocking(move || {
@@ -748,19 +768,23 @@ pub async fn export_stock_xlsx(
         db::validate_file_extension(&dest, "xlsx")?;
         db::ensure_not_active_db_path(&dest, &app.db_path)?;
 
+        let exp_flag = expiring_only.unwrap_or(false);
         let items = {
             let conn = app
                 .db
                 .lock()
                 .map_err(|_| "Database lock error".to_string())?;
             verify_session_with_conn(&app, &conn)?;
-            db::list_products_for_export(&conn, &search, low_only)?
+            db::list_products_for_export(&conn, &search, low_only, exp_flag)?
         };
 
-        let count = items.len();
+        let mut exported_rows = 0usize;
         // Write Excel OUTSIDE DB mutex via atomic rename
-        db::write_file_atomically(&dest, |tmp| excel::export_stock_to_xlsx(&items, tmp))?;
-        Ok(count)
+        db::write_file_atomically(&dest, |tmp| {
+            exported_rows = excel::export_stock_to_xlsx(&items, exp_flag, tmp)?;
+            Ok(())
+        })?;
+        Ok(exported_rows)
     })
     .await
     .map_err(|e| format!("เกิดข้อผิดพลาดระหว่างส่งออก Excel สต็อก: {e}"))?

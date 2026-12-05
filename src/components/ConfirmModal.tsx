@@ -5,6 +5,7 @@ interface ConfirmModalProps {
   open: boolean;
   title: string;
   message: string;
+  warningBanner?: string | null;
   confirmText?: string;
   cancelText?: string;
   tone?: "warning" | "danger";
@@ -18,6 +19,7 @@ export function ConfirmModal({
   open,
   title,
   message,
+  warningBanner,
   confirmText,
   cancelText,
   tone = "warning",
@@ -69,6 +71,18 @@ export function ConfirmModal({
             </p>
           </div>
         </div>
+
+        {warningBanner && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-light-error-container border border-light-error text-light-on-error-container text-body-sm font-medium flex items-start gap-2.5"
+          >
+            <span className="material-symbols-outlined text-headline-sm shrink-0" aria-hidden="true">
+              report
+            </span>
+            <span className="whitespace-pre-line">{warningBanner}</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <button

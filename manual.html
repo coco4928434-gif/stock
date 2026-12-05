@@ -7,7 +7,7 @@
   <style>
     :root {
       --primary: #0066d6;
-      --primary-light: #2563eb;
+      --primary-hover: #0052b0;
       --primary-soft: #e8f1ff;
       --success-bg: #e7f7ee;
       --success-text: #0f5132;
@@ -16,13 +16,18 @@
       --warn-accent: #b45309;
       --error-bg: #fee4e2;
       --error-text: #912018;
+      --error-accent: #d92d20;
       --surface: #f5f6f8;
+      --sidebar: #f0f2f6;
       --card: #ffffff;
       --muted-bg: #f0f2f6;
       --border: #dfe3ea;
       --text: #1d1d1f;
       --text-muted: #51555e;
-      --radius: 12px;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 6px;
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
 
     * {
@@ -31,17 +36,19 @@
 
     body {
       margin: 0;
-      font-family: "Sarabun", "Segoe UI", "Tahoma", sans-serif;
+      font-family: "Sarabun", -apple-system, BlinkMacSystemFont, "Segoe UI", "Tahoma", sans-serif;
       background: var(--surface);
       color: var(--text);
       line-height: 1.65;
-      font-size: 16px;
+      font-size: 15.5px;
+      -webkit-font-smoothing: antialiased;
     }
 
     h1, h2, h3, h4 {
-      font-family: "Prompt", "Segoe UI", "Tahoma", sans-serif;
+      font-family: "Prompt", -apple-system, BlinkMacSystemFont, "Segoe UI", "Tahoma", sans-serif;
       margin-top: 0;
       line-height: 1.35;
+      letter-spacing: -0.01em;
     }
 
     .layout {
@@ -49,50 +56,53 @@
       min-height: 100vh;
     }
 
-    /* Sidebar TOC */
+    /* macOS Sidebar TOC */
     .toc {
-      width: 280px;
+      width: 268px;
       flex-shrink: 0;
-      background: var(--card);
+      background: var(--sidebar);
       border-right: 1px solid var(--border);
-      padding: 20px 16px;
+      padding: 20px 14px;
       position: sticky;
       top: 0;
       height: 100vh;
       overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
     }
 
     .brand {
       display: flex;
       align-items: center;
       gap: 12px;
-      padding-bottom: 16px;
+      padding: 0 4px 16px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
 
     .brand-icon {
-      width: 42px;
-      height: 42px;
-      border-radius: 8px;
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
       background: var(--primary);
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 20px;
-      font-weight: bold;
       flex-shrink: 0;
+      box-shadow: 0 1px 3px rgba(0, 102, 214, 0.25);
     }
 
     .brand-title {
-      font-weight: 700;
-      font-size: 17px;
-      color: var(--primary);
+      font-family: "Prompt", sans-serif;
+      font-weight: 600;
+      font-size: 16px;
+      color: var(--text);
     }
 
     .brand-sub {
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text-muted);
     }
 
@@ -100,78 +110,102 @@
       font-size: 12px;
       font-weight: 600;
       color: var(--text-muted);
-      text-transform: uppercase;
-      margin-bottom: 8px;
-      padding-left: 8px;
+      margin-bottom: 6px;
+      padding: 0 10px;
     }
 
     .toc a {
       display: block;
       text-decoration: none;
       color: var(--text);
-      padding: 8px 10px;
-      border-radius: 6px;
-      font-size: 14px;
-      margin-bottom: 4px;
-      transition: background 0.15s;
+      padding: 7px 10px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      margin-bottom: 2px;
+      transition: background 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms;
     }
 
     .toc a:hover {
       background: var(--primary-soft);
       color: var(--primary);
-      font-weight: 600;
+      font-weight: 500;
     }
 
     .btn-print {
       width: 100%;
       margin-top: 16px;
-      padding: 10px 14px;
-      border-radius: 8px;
+      padding: 9px 14px;
+      border-radius: var(--radius-md);
       border: none;
       background: var(--primary);
       color: #fff;
-      font-size: 14px;
-      font-weight: 600;
+      font-family: "Prompt", sans-serif;
+      font-size: 13.5px;
+      font-weight: 500;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background 150ms;
     }
 
     .btn-print:hover {
-      background: var(--primary-light);
+      background: var(--primary-hover);
     }
 
     /* Main Content */
     .content {
       flex: 1;
-      max-width: 960px;
+      max-width: 920px;
       margin: 0 auto;
       padding: 32px 28px 64px;
     }
 
     .hero {
-      background: linear-gradient(135deg, var(--primary) 0%, var(--primary-light) 100%);
-      color: #fff;
-      border-radius: 14px;
-      padding: 28px 32px;
-      margin-bottom: 28px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      padding: 28px 30px;
+      margin-bottom: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .hero-eyebrow {
+      font-family: "Prompt", sans-serif;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--primary);
+      background: var(--primary-soft);
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 3px 10px;
+      border-radius: var(--radius-sm);
     }
 
     .hero h1 {
-      font-size: 28px;
-      margin-bottom: 8px;
+      font-size: 26px;
+      margin: 0;
+      color: var(--text);
     }
 
     .hero p {
       margin: 0;
-      font-size: 16px;
-      opacity: 0.95;
+      font-size: 15.5px;
+      color: var(--text-muted);
+      max-width: 68ch;
     }
 
     .section {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
       padding: 24px 26px;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
       page-break-inside: avoid;
     }
 
@@ -184,33 +218,40 @@
       margin-bottom: 18px;
     }
 
+    .section-header h2 {
+      font-size: 19px;
+      margin: 0;
+    }
+
     .chapter-badge {
-      background: var(--primary);
-      color: #fff;
-      font-weight: 700;
-      font-size: 13px;
-      padding: 4px 10px;
-      border-radius: 999px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-family: "Prompt", sans-serif;
+      font-weight: 600;
+      font-size: 12.5px;
+      padding: 3px 10px;
+      border-radius: var(--radius-sm);
       white-space: nowrap;
     }
 
     .role-badge {
+      font-family: "Prompt", sans-serif;
       font-size: 12px;
-      font-weight: 600;
+      font-weight: 500;
       padding: 3px 10px;
-      border-radius: 999px;
+      border-radius: var(--radius-sm);
       margin-left: auto;
       white-space: nowrap;
     }
 
     .role-all {
-      background: var(--success-bg);
-      color: var(--success-text);
+      background: var(--muted-bg);
+      color: var(--text-muted);
     }
 
     .role-admin {
-      background: var(--warn-bg);
-      color: var(--warn-text);
+      background: var(--primary-soft);
+      color: var(--primary);
     }
 
     /* Step List */
@@ -224,57 +265,73 @@
       display: flex;
       gap: 12px;
       align-items: flex-start;
-      margin-bottom: 12px;
-      background: var(--muted-bg);
+      margin-bottom: 10px;
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 12px 14px;
     }
 
+    .steps ul {
+      margin: 6px 0 0;
+      padding-left: 18px;
+    }
+
+    .steps ul li {
+      display: list-item;
+      background: transparent;
+      border: none;
+      padding: 2px 0;
+      margin: 0;
+    }
+
     .step-num {
-      width: 28px;
-      height: 28px;
-      border-radius: 50%;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
       background: var(--primary);
       color: #fff;
-      font-weight: 700;
-      font-size: 14px;
+      font-family: "IBM Plex Mono", "Consolas", monospace;
+      font-weight: 600;
+      font-size: 13px;
       display: flex;
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      margin-top: 1px;
     }
 
     /* Callouts */
     .callout {
-      border-radius: 8px;
-      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      padding: 13px 16px;
       margin: 14px 0;
-      font-size: 15px;
+      font-size: 14.5px;
+      border: 1px solid var(--border);
     }
 
     .callout-tip {
-      background: var(--success-bg);
-      color: var(--success-text);
-      border-left: 4px solid var(--primary);
+      background: var(--primary-soft);
+      color: #0b3d7a;
+      border-color: #bfd7ff;
     }
 
     .callout-warn {
       background: var(--warn-bg);
       color: var(--warn-text);
-      border-left: 4px solid var(--warn-accent);
+      border-color: #f6d58e;
     }
 
     .callout-danger {
       background: var(--error-bg);
       color: var(--error-text);
-      border-left: 4px solid #ba1a1a;
+      border-color: #f5b5b0;
     }
 
     /* Visual Mockup Frames */
     .mockup {
-      border: 2px solid var(--border);
-      border-radius: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
       background: var(--surface);
       padding: 16px;
       margin: 16px 0;
@@ -284,10 +341,12 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
       border-bottom: 1px solid var(--border);
       padding-bottom: 8px;
       margin-bottom: 12px;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text-muted);
       font-weight: 600;
     }
@@ -298,48 +357,102 @@
       gap: 10px;
     }
 
+    .mockup-2col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
     .mini-card {
-      background: #fff;
+      background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 12px;
     }
 
     .mini-card.selected {
-      border: 2px solid var(--primary);
-      background: #eef6f1;
+      border: 1.5px solid var(--primary);
+      background: var(--primary-soft);
     }
 
     .mini-btn {
       display: inline-block;
-      padding: 6px 12px;
-      border-radius: 6px;
-      font-size: 13px;
-      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-family: "Prompt", sans-serif;
+      font-size: 12.5px;
+      font-weight: 500;
     }
 
-    .mini-btn-green {
+    .mini-btn-primary {
       background: var(--primary);
       color: #fff;
     }
 
-    .mini-btn-orange {
-      background: var(--warn-accent);
+    .mini-btn-warn {
+      background: #d97706;
       color: #fff;
     }
 
-    .mini-btn-gray {
-      background: var(--muted-bg);
+    .mini-btn-ghost {
+      background: var(--card);
       color: var(--text);
       border: 1px solid var(--border);
     }
 
     .pill {
       display: inline-block;
-      font-size: 12px;
-      padding: 2px 8px;
-      border-radius: 6px;
+      font-size: 11.5px;
+      padding: 2px 7px;
+      border-radius: var(--radius-sm);
       font-weight: 600;
+    }
+
+    .pill-ok {
+      background: var(--success-bg);
+      color: var(--success-text);
+    }
+
+    .pill-warn {
+      background: var(--warn-bg);
+      color: var(--warn-text);
+    }
+
+    .pill-err {
+      background: var(--error-bg);
+      color: var(--error-text);
+    }
+
+    .pill-muted {
+      background: var(--muted-bg);
+      color: var(--text-muted);
+    }
+
+    .modal-preview {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+    }
+
+    .modal-photo-box {
+      width: 120px;
+      height: 120px;
+      flex-shrink: 0;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--muted-bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      text-align: center;
     }
 
     table {
@@ -351,36 +464,40 @@
 
     th, td {
       border: 1px solid var(--border);
-      padding: 10px 12px;
+      padding: 9px 12px;
       text-align: left;
     }
 
     th {
       background: var(--muted-bg);
-      font-weight: 700;
+      font-family: "Prompt", sans-serif;
+      font-weight: 600;
+      font-size: 13px;
     }
 
     code {
-      font-family: "Consolas", "Courier New", monospace;
+      font-family: "IBM Plex Mono", "Consolas", monospace;
       background: var(--muted-bg);
       border: 1px solid var(--border);
       padding: 1px 6px;
-      border-radius: 4px;
-      font-size: 13px;
+      border-radius: 5px;
+      font-size: 12.5px;
     }
 
     .faq-item {
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 14px 16px;
       margin-bottom: 10px;
-      background: var(--muted-bg);
+      background: var(--surface);
     }
 
     .faq-q {
-      font-weight: 700;
+      font-family: "Prompt", sans-serif;
+      font-weight: 600;
       color: var(--primary);
       margin-bottom: 4px;
+      font-size: 14.5px;
     }
 
     @media (max-width: 860px) {
@@ -394,6 +511,12 @@
         border-right: none;
         border-bottom: 1px solid var(--border);
       }
+      .mockup-2col {
+        grid-template-columns: 1fr;
+      }
+      .modal-preview {
+        flex-direction: column;
+      }
     }
 
     @media print {
@@ -402,10 +525,14 @@
       }
       body {
         background: #fff;
+        font-size: 10.5pt;
       }
       .content {
         max-width: none;
         padding: 0;
+      }
+      .hero, .section {
+        box-shadow: none;
       }
     }
   </style>
@@ -414,37 +541,51 @@
   <div class="layout">
     <!-- Left Table of Contents -->
     <aside class="toc">
-      <div class="brand">
-        <div class="brand-icon">SF</div>
-        <div>
-          <div class="brand-title">StockFlow</div>
-          <div class="brand-sub">คู่มือผู้ใช้งาน (Fool-Proof)</div>
+      <div>
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+              <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/>
+              <path d="M3 7l9 5 9-5"/>
+              <path d="M12 12v10"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">StockFlow</div>
+            <div class="brand-sub">คู่มือผู้ใช้งานฉบับสมบูรณ์</div>
+          </div>
         </div>
+
+        <div class="toc-label">สารบัญการใช้งาน</div>
+        <a href="#ch1">1. เปิดครั้งแรก &amp; เข้าสู่ระบบ</a>
+        <a href="#ch2">2. หน้าหลัก 7 เมนู &amp; ปรับแต่ง</a>
+        <a href="#ch3">3. เมนู 1: รายการของ &amp; ดูรูปใหญ่</a>
+        <a href="#ch4">4. เมนู 2 &amp; 3: รับเข้า / ตัดของ (FEFO)</a>
+        <a href="#ch5">5. เมนู 4: คลังของใช้ &amp; พิมพ์ A4</a>
+        <a href="#ch6">6. เมนู 5: บัญชีผู้ใช้ (Admin)</a>
+        <a href="#ch7">7. เมนู 6: บันทึกประวัติ (Admin)</a>
+        <a href="#ch8">8. เมนู 7: สำรองข้อมูล &amp; ย้ายเครื่อง</a>
+        <a href="#ch9">9. คำถามที่พบบ่อย (FAQ)</a>
       </div>
 
-      <div class="toc-label">สารบัญการใช้งาน</div>
-      <a href="#ch1">1. เปิดครั้งแรก & เข้าสู่ระบบ</a>
-      <a href="#ch2">2. หน้าหลัก 7 เมนู & ปรับแต่ง</a>
-      <a href="#ch3">3. เมนู 1: รายการของ</a>
-      <a href="#ch4">4. เมนู 2 & 3: รับของเข้า / ตัดของ</a>
-      <a href="#ch5">5. เมนู 4: คลังของใช้ (Stock)</a>
-      <a href="#ch6">6. เมนู 5: บัญชีผู้ใช้ (Admin)</a>
-      <a href="#ch7">7. เมนู 6: บันทึกประวัติ (Admin)</a>
-      <a href="#ch8">8. เมนู 7: สำรองข้อมูล & ย้ายเครื่อง</a>
-      <a href="#ch9">9. ถาม-ตอบ & แก้ปัญหาเบื้องต้น</a>
-
       <button type="button" class="btn-print" onclick="window.print()">
-        🖨️ พิมพ์คู่มือนี้ (A4 / PDF)
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="6 9 6 2 18 2 18 9"/>
+          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
+          <rect x="6" y="14" width="12" height="8"/>
+        </svg>
+        <span>พิมพ์คู่มือนี้ (A4 / PDF)</span>
       </button>
     </aside>
 
     <!-- Main Guide -->
     <main class="content">
       <div class="hero">
+        <span class="hero-eyebrow">StockFlow Desktop Guide</span>
         <h1>คู่มือการใช้งานโปรแกรม StockFlow</h1>
         <p>
-          ฉบับเข้าใจง่ายสำหรับผู้เริ่มต้นใช้งาน — ทำตามทีละขั้นได้ทันที ไม่ต้องติดตั้งโปรแกรมเสริม
-          พร้อมภาพจำลองหน้าจอทุกขั้นตอน
+          ฉบับเข้าใจง่ายสำหรับผู้เริ่มต้นใช้งาน — จัดการสต็อกของใช้ ยา และสารเคมีครบในไฟล์เดียว
+          รองรับวันหมดอายุและการตัดล็อตแบบ FEFO อัตโนมัติ ไม่ต้องติดตั้งโปรแกรมเสริม
         </p>
       </div>
 
@@ -460,7 +601,7 @@
           <li>
             <span class="step-num">1</span>
             <div>
-              <strong>วางไฟล์โปรแกรมในโฟลเดอร์ที่ต้องการ</strong> เช่น <code>D:\StockFlowTH\stockflow-th.exe</code>
+              <strong>วางไฟล์โปรแกรมในโฟลเดอร์ที่ต้องการ</strong> เช่น <code>D:\StockFlow\stockflow-th.exe</code>
               แล้ว <strong>ดับเบิลคลิก</strong> เพื่อเปิดโปรแกรม (ไม่ต้องเปิดเว็บเบราว์เซอร์)
             </div>
           </li>
@@ -468,45 +609,30 @@
             <span class="step-num">2</span>
             <div>
               <strong>ตั้งค่าผู้ดูแลระบบคนแรก (เฉพาะการเปิดครั้งแรก):</strong>
-              หน้าจอจะให้ตั้ง <code>Username</code> (เช่น <code>admin</code>) และ <code>Password</code> พร้อมยืนยันรหัสผ่าน
-              จากนั้นกดปุ่มสีเขียว <strong>"บันทึกและเริ่มใช้งานโปรแกรม"</strong>
+              หน้าจอจะให้ตั้ง <code>ชื่อผู้ใช้</code> (เช่น <code>admin</code>) และ <code>รหัสผ่าน</code> พร้อมยืนยันรหัสผ่าน
+              จากนั้นกดปุ่มสีฟ้า <strong>"บันทึกและเริ่มใช้งานโปรแกรม"</strong>
             </div>
           </li>
           <li>
             <span class="step-num">3</span>
             <div>
-              <strong>การเปิดใช้งานครั้งถัดไป:</strong>
-              ทุกครั้งที่เปิดโปรแกรม จะมีหน้าจอให้กรอก <code>Username</code> และ <code>Password</code> ก่อนเข้าใช้งาน
+              <strong>การเข้าใช้งานครั้งถัดไป:</strong>
+              ทุกครั้งที่เปิดโปรแกรม จะมีหน้าจอให้กรอก <code>ชื่อผู้ใช้</code> และ <code>รหัสผ่าน</code> ก่อนเข้าใช้งาน
               เพื่อบันทึกชื่อผู้ทำรายการลงในประวัติอย่างถูกต้อง
             </div>
           </li>
         </ol>
 
         <div class="callout callout-danger">
-          <strong>⚠️ ห้ามวางไฟล์ใน <code>C:\Program Files\</code>:</strong>
-          ต้องวาง <code>stockflow-th.exe</code> ในโฟลเดอร์ที่เขียนไฟล์ได้ เช่น <code>D:\StockFlowTH\</code>, หน้าจอ <code>Desktop</code> หรือ <code>Documents</code>
-          เพื่อให้โปรแกรมสามารถสร้างและบันทึกไฟล์ฐานข้อมูล <code>stockflow.db</code> ข้างไฟล์โปรแกรมได้โดยไม่ติดสิทธิ์ของ Windows
+          <strong>ห้ามวางไฟล์ใน <code>C:\Program Files\</code>:</strong>
+          ต้องวาง <code>stockflow-th.exe</code> ในโฟลเดอร์ที่เขียนไฟล์ได้ เช่น <code>D:\StockFlow\</code>, หน้าจอ <code>Desktop</code> หรือ <code>Documents</code>
+          เพื่อให้โปรแกรมสร้างและบันทึกไฟล์ฐานข้อมูล <code>stockflow.db</code> ข้างไฟล์โปรแกรมได้โดยไม่ติดสิทธิ์ของ Windows
         </div>
 
         <div class="callout callout-warn">
-          <strong>🛡️ ข้อควรทราบเมื่อเปิดครั้งแรกบน Windows:</strong><br/>
-          • <strong>Windows SmartScreen:</strong> หาก Windows ขึ้นหน้าต่างสีน้ำเงินแจ้งเตือนแอปไม่รู้จัก (<em>Windows protected your PC</em>) ให้กดที่ข้อความ <strong>"ข้อมูลเพิ่มเติม (More info)"</strong> แล้วกดปุ่ม <strong>"เรียกใช้ต่อไป (Run anyway)"</strong><br/>
-          • <strong>WebView2 (สำหรับ Windows 10 รุ่นเก่ามาก):</strong> Windows 11 และ Windows 10 รุ่นปัจจุบันมีให้พร้อมใช้งานอยู่แล้ว แต่หากใช้ Windows 10 รุ่นเก่ามากแล้วเปิดหน้าต่างไม่ขึ้น อาจต้องติดตั้ง <strong>Microsoft Edge WebView2 Runtime</strong> เพิ่มเติมก่อนใช้งานครับ
-        </div>
-
-        <div class="mockup">
-          <div class="mockup-bar">
-            <span>ภาพจำลอง: หน้าจอเข้าสู่ระบบ</span>
-            <span>StockFlow</span>
-          </div>
-          <div style="max-width: 340px; margin: 0 auto; background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 16px;">
-            <div style="font-weight: 700; margin-bottom: 10px;">🔒 เข้าสู่ระบบ StockFlow</div>
-            <div style="font-size: 13px; margin-bottom: 4px;">Username</div>
-            <div style="border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 10px; color: #6f7a73;">กรอกชื่อผู้ใช้งาน...</div>
-            <div style="font-size: 13px; margin-bottom: 4px;">Password</div>
-            <div style="border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 12px; color: #6f7a73;">••••••••</div>
-            <div class="mini-btn mini-btn-green" style="width: 100%; text-align: center;">เข้าสู่ระบบ</div>
-          </div>
+          <strong>ข้อควรทราบเมื่อเปิดครั้งแรกบน Windows:</strong><br/>
+          &bull; <strong>Windows SmartScreen:</strong> หากขึ้นหน้าต่างแจ้งเตือน <em>Windows protected your PC</em> ให้กด <strong>"ข้อมูลเพิ่มเติม (More info)"</strong> แล้วกด <strong>"เรียกใช้ต่อไป (Run anyway)"</strong><br/>
+          &bull; <strong>WebView2:</strong> Windows 11 และ Windows 10 รุ่นปัจจุบันมีให้พร้อมใช้งานแล้ว แต่หากใช้ Windows 10 รุ่นเก่ามากแล้วหน้าต่างไม่เปิด อาจต้องติดตั้ง <strong>Microsoft Edge WebView2 Runtime</strong> เพิ่มเติม
         </div>
 
         <h3>เปรียบเทียบสิทธิ์การใช้งาน (Admin vs User)</h3>
@@ -521,13 +647,13 @@
           <tbody>
             <tr>
               <td>1. รายการของ / 2. รับของเข้า / 3. ตัดของ / 4. คลังของใช้</td>
-              <td>✅ ใช้งานได้</td>
-              <td>✅ ใช้งานได้</td>
+              <td><span class="pill pill-ok">ใช้งานได้</span></td>
+              <td><span class="pill pill-ok">ใช้งานได้</span></td>
             </tr>
             <tr>
               <td>5. บัญชีผู้ใช้ / 6. บันทึกประวัติ / 7. สำรอง / กู้คืนข้อมูล</td>
-              <td>🔒 ถูกล็อก (เข้าไม่ได้)</td>
-              <td>✅ ใช้งานได้ทั้งหมด</td>
+              <td><span class="pill pill-muted">ถูกล็อก</span></td>
+              <td><span class="pill pill-ok">ใช้งานได้ทั้งหมด</span></td>
             </tr>
           </tbody>
         </table>
@@ -537,41 +663,58 @@
       <section id="ch2" class="section">
         <div class="section-header">
           <span class="chapter-badge">บทที่ 2</span>
-          <h2>ทำความรู้จักหน้าหลัก (7 เมนู) &amp; ปุ่มปรับแต่ง</h2>
+          <h2>หน้าหลัก 7 เมนู &amp; การแจ้งเตือน 2 คอลัมน์</h2>
           <span class="role-badge role-all">ทุกคน</span>
         </div>
 
         <p>
-          เมื่อเข้าสู่ระบบแล้ว จะเห็น <strong>แถบเมนูด้านซ้าย</strong> และ <strong>ปุ่มใหญ่ 7 ปุ่มตรงกลางหน้าจอ</strong>
-          กดเข้าเมนูจากฝั่งไหนก็ได้เหมือนกันทุกอย่างครับ
+          เมื่อเข้าสู่ระบบแล้ว จะเห็น <strong>แถบเมนูด้านซ้าย</strong>, <strong>กล่องแจ้งเตือน 2 คอลัมน์</strong>
+          และ <strong>การ์ดเมนูหลัก 7 เมนู</strong> พร้อมแสดงวันเวลาแบบ <strong>วัน/เดือน/ปี (DD/MM/YYYY)</strong> ทุกจุดในโปรแกรม
         </p>
 
         <div class="mockup">
           <div class="mockup-bar">
             <span>ภาพจำลอง: หน้าหลัก StockFlow</span>
-            <span>🟢 2026-12-05 14:30:00 &nbsp;|&nbsp; 👤 admin [ออกจากระบบ]</span>
+            <span>05/12/2026 14:30:00 &nbsp;|&nbsp; admin [ออกจากระบบ]</span>
           </div>
-          <div class="mini-card" style="margin-bottom: 10px; background: #fff9f5; border-color: #e07a2f;">
-            <strong>⚠️ ของใช้ที่ใกล้หมด</strong> — แสดงรายการที่เหลือน้อยกว่าเกณฑ์ที่ตั้งไว้ พร้อมปุ่มลัด
-            <span class="mini-btn mini-btn-green" style="padding: 2px 8px; font-size: 12px;">เติมของ</span>
-            กดแล้วพาไปหน้ารับของเข้าพร้อมเลือกรายการนั้นให้ทันที
+          <div class="mockup-2col">
+            <div class="mini-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <strong>ของใช้ที่ใกล้หมด</strong>
+                <span class="pill pill-warn">1 รายการ</span>
+              </div>
+              <div style="font-size:13px;color:var(--text-muted);margin-bottom:8px;">
+                กระดาษ A4 — เหลือ 3 รีม (&lt; 5)
+              </div>
+              <span class="mini-btn mini-btn-primary">เติมของ</span>
+            </div>
+            <div class="mini-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <strong>ของใช้ใกล้หมดอายุ / หมดอายุแล้ว</strong>
+                <span class="pill pill-err">1 รายการ</span>
+              </div>
+              <div style="font-size:13px;color:var(--text-muted);margin-bottom:8px;">
+                แอลกอฮอล์ 70% — EXP 04/01/2027 (10 ขวด)
+              </div>
+              <span class="mini-btn mini-btn-ghost">ตัดออก</span>
+            </div>
           </div>
           <div class="mockup-grid">
-            <div class="mini-card"><strong>1. รายการของ</strong><br/><span style="font-size:13px;color:var(--text-muted)">เพิ่ม / แก้ไข / ลบของใช้</span></div>
-            <div class="mini-card"><strong>2. รับของเข้า</strong><br/><span style="font-size:13px;color:var(--text-muted)">เพิ่มยอดสต็อก</span></div>
-            <div class="mini-card"><strong>3. ตัดของ</strong><br/><span style="font-size:13px;color:var(--text-muted)">เบิก / ตัดยอดสต็อก</span></div>
-            <div class="mini-card"><strong>4. คลังของใช้</strong><br/><span style="font-size:13px;color:var(--text-muted)">ดูยอดคงเหลือ + พิมพ์ A4</span></div>
-            <div class="mini-card"><strong>5. บัญชีผู้ใช้</strong> <span class="pill role-admin">Admin</span><br/><span style="font-size:13px;color:var(--text-muted)">เพิ่ม/แก้รหัส/สิทธิ์</span></div>
-            <div class="mini-card"><strong>6. บันทึกประวัติ</strong> <span class="pill role-admin">Admin</span><br/><span style="font-size:13px;color:var(--text-muted)">ดูประวัติ + Export Excel</span></div>
-            <div class="mini-card"><strong>7. สำรอง / กู้คืน</strong> <span class="pill role-admin">Admin</span><br/><span style="font-size:13px;color:var(--text-muted)">สำรองไฟล์ .db / .json</span></div>
+            <div class="mini-card"><strong>1. รายการของ</strong><br/><span style="font-size:12.5px;color:var(--text-muted)">เพิ่ม / แก้ไข / ลบของใช้</span></div>
+            <div class="mini-card"><strong>2. รับของเข้า</strong><br/><span style="font-size:12.5px;color:var(--text-muted)">เพิ่มสต็อก + ใส่วันหมดอายุ</span></div>
+            <div class="mini-card"><strong>3. ตัดของ</strong><br/><span style="font-size:12.5px;color:var(--text-muted)">ตัดยอดอัตโนมัติแบบ FEFO</span></div>
+            <div class="mini-card"><strong>4. คลังของใช้</strong><br/><span style="font-size:12.5px;color:var(--text-muted)">ดูยอด + ล็อต + พิมพ์ A4</span></div>
+            <div class="mini-card"><strong>5. บัญชีผู้ใช้</strong> <span class="pill role-admin">Admin</span><br/><span style="font-size:12.5px;color:var(--text-muted)">เพิ่ม/แก้รหัส/สิทธิ์</span></div>
+            <div class="mini-card"><strong>6. บันทึกประวัติ</strong> <span class="pill role-admin">Admin</span><br/><span style="font-size:12.5px;color:var(--text-muted)">ดูประวัติ + Export Excel</span></div>
+            <div class="mini-card"><strong>7. สำรอง / กู้คืน</strong> <span class="pill role-admin">Admin</span><br/><span style="font-size:12.5px;color:var(--text-muted)">สำรองไฟล์ .db / .json</span></div>
           </div>
         </div>
 
         <div class="callout callout-tip">
           <strong>ปุ่มปรับแต่งที่มุมซ้ายล่าง (ปรับได้ตลอดเวลา):</strong><br/>
-          • <strong>ขนาดอักษร (ก / ก+ / ก++)</strong>: ขยายตัวอักษรทั้งโปรแกรมให้อ่านสบายตา<br/>
-          • <strong>สว่าง / มืด (Light / Dark)</strong>: สลับสีหน้าจอตามความถนัด<br/>
-          • <strong>TH / EN</strong>: สลับภาษาทั้งโปรแกรมระหว่างภาษาไทยและภาษาอังกฤษ
+          &bull; <strong>ขนาดอักษร (ก / ก+ / ก++)</strong>: ขยายตัวอักษรทั้งโปรแกรม 3 ระดับ<br/>
+          &bull; <strong>สว่าง / มืด (Light / Dark)</strong>: สลับธีมโหมดสว่างและโหมดมืดสไตล์ macOS<br/>
+          &bull; <strong>TH / EN</strong>: สลับภาษาทั้งโปรแกรมระหว่างภาษาไทยและภาษาอังกฤษ
         </div>
       </section>
 
@@ -579,7 +722,7 @@
       <section id="ch3" class="section">
         <div class="section-header">
           <span class="chapter-badge">บทที่ 3</span>
-          <h2>เมนู 1: รายการของ (เพิ่ม / แก้ไข / ลบของใช้)</h2>
+          <h2>เมนู 1: รายการของ &amp; หน้าต่างดูรูปใหญ่ (200&times;200)</h2>
           <span class="role-badge role-all">User / Admin</span>
         </div>
 
@@ -587,35 +730,66 @@
           <li>
             <span class="step-num">1</span>
             <div>
-              <strong>กรอกข้อมูลของใช้ทางฝั่งซ้าย:</strong>
+              <strong>กรอกข้อมูลของใช้ทางฝั่งซ้าย:</strong> (ระบบจะรันรหัสสินค้า <code>ITM-xxx</code> ให้เบื้องหลังอัตโนมัติ ไม่ต้องกรอกเอง)
               <ul>
-                <li><strong>รหัสของใช้</strong>: พิมพ์เองได้ เช่น <code>ITM-007</code> หรือเว้นว่างให้โปรแกรมสร้างอัตโนมัติ</li>
-                <li><strong>ชื่อของใช้</strong> (บังคับ): เช่น <code>กระดาษ A4 80 แกรม</code></li>
-                <li><strong>รายละเอียดเพิ่มเติม</strong> (ไม่บังคับ): เช่น <code>ชั้นวาง A2</code> (ช่วยให้ค้นหาง่ายขึ้น)</li>
-                <li><strong>หน่วยนับ</strong>: เลือกจากรายการที่มีให้ (เช่น ชิ้น, กล่อง, รีม, ม้วน) หรือเลือก <em>"อื่นๆ (พิมพ์เอง)..."</em></li>
-                <li><strong>เกณฑ์แจ้งเตือนใกล้หมด</strong>: ค่าเริ่มต้นคือ <code>5</code> (ถ้ายอดเหลือน้อยกว่าเลขนี้ จะเด้งเตือนที่หน้าหลัก)</li>
-                <li><strong>รูปภาพ</strong>: เลือกรูปจากมือถือหรือคอมได้เลย รองรับไฟล์ <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.bmp</code> และ <code>.gif</code> โปรแกรมจะ <strong>ย่อขนาดไม่เกิน 500×500 px ให้อัตโนมัติ</strong></li>
+                <li><strong>ชื่อของใช้</strong> (บังคับ): เช่น <code>แอลกอฮอล์ 70%</code> หรือ <code>กระดาษ A4</code></li>
+                <li><strong>รายละเอียดเพิ่มเติม</strong> (ไม่บังคับ): เช่น <code>ตู้ยา A2</code> (ช่วยให้ค้นหาง่ายขึ้น)</li>
+                <li><strong>หน่วยนับ</strong>: เลือกจากรายการที่มีให้ หรือเลือก <em>"อื่นๆ (พิมพ์เอง)..."</em></li>
+                <li><strong>เกณฑ์แจ้งเตือนใกล้หมด</strong>: ค่าเริ่มต้นคือ <code>5</code> (ถ้ายอดน้อยกว่าเลขนี้จะเด้งเตือนที่หน้าหลัก)</li>
+                <li><strong>รูปภาพ</strong>: รองรับ <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.bmp</code>, <code>.gif</code> โปรแกรมจะ <strong>ย่อขนาดไม่เกิน 500&times;500 px ให้อัตโนมัติ</strong></li>
               </ul>
             </div>
           </li>
           <li>
             <span class="step-num">2</span>
             <div>
-              กดปุ่มสีเขียว <strong>"เพิ่มของใช้เข้าในระบบ"</strong> (รองรับรายการของใช้สูงสุด <strong>1,000 รายการ</strong>)
+              กดปุ่มสีฟ้า <strong>"เพิ่มของใช้เข้าในระบบ"</strong> (รองรับรายการของใช้สูงสุด <strong>1,000 รายการ</strong>)
             </div>
           </li>
           <li>
             <span class="step-num">3</span>
             <div>
-              <strong>การแก้ไข / ลบรายการ (ตารางฝั่งขวา):</strong>
-              กด <strong>แก้ไข</strong> เพื่อเปลี่ยนชื่อ รหัส หน่วยนับ เกณฑ์ใกล้หมด หรือเปลี่ยนรูปภาพ
+              <strong>คลิกที่รูปสินค้า (ใช้ได้ทั้งเมนู 1–4):</strong>
+              เมื่อคลิกที่รูปสินค้าในเมนู 1, 2, 3 หรือ 4 จะเปิดหน้าต่าง <strong>รายละเอียดของใช้</strong>
+              แสดงรูปใหญ่ขนาด <code>200&times;200</code> px ทางซ้าย และรายละเอียดทั้งหมดพร้อมล็อตวันหมดอายุและปุ่มลัด <strong>รับของเข้า / ตัดของ</strong> ทางขวา
             </div>
           </li>
         </ol>
 
+        <div class="mockup">
+          <div class="mockup-bar">
+            <span>ภาพจำลอง: หน้าต่างรายละเอียดเมื่อคลิกรูปสินค้า (เมนู 1–4)</span>
+            <span>กด Esc หรือคลิกพื้นหลังเพื่อปิด</span>
+          </div>
+          <div class="modal-preview">
+            <div class="modal-photo-box">
+              <strong>รูปสินค้า</strong>
+              <span>200 &times; 200 px</span>
+            </div>
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:700;font-size:16px;margin-bottom:4px;">
+                แอลกอฮอล์ 70% <span class="pill pill-warn">ใกล้หมดอายุ</span>
+              </div>
+              <div style="font-size:13.5px;color:var(--text-muted);margin-bottom:8px;">
+                รายละเอียด: สำหรับห้องแล็บ ชั้น B2 &middot; คงเหลือ 30 ขวด &middot; เตือนล่วงหน้า 60 วัน
+              </div>
+              <div style="font-size:13px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;">
+                <strong>ล็อตวันหมดอายุ (FEFO):</strong><br/>
+                EXP 04/01/2027 — 10 ขวด <span class="pill pill-warn">ใกล้หมดอายุ</span><br/>
+                EXP 03/02/2027 — 20 ขวด
+              </div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <span class="mini-btn mini-btn-ghost">ปิด</span>
+                <span class="mini-btn mini-btn-primary">รับของเข้า</span>
+                <span class="mini-btn mini-btn-warn">ตัดของ</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="callout callout-danger">
           <strong>กฎป้องกันยอดหาย:</strong> หากของใช้รายการใดยังมีจำนวนคงเหลือมากกว่า <code>0</code> โปรแกรมจะ <strong>ไม่อนุญาตให้ลบ</strong>
-          ต้องไปที่เมนู <strong>3. ตัดของ</strong> ให้ยอดคงเหลือเป็น <code>0</code> ก่อนจึงจะกดลบได้ครับ
+          ต้องไปที่เมนู <strong>3. ตัดของ</strong> ให้ยอดคงเหลือเป็น <code>0</code> ก่อนจึงจะกดลบได้
         </div>
       </section>
 
@@ -623,59 +797,59 @@
       <section id="ch4" class="section">
         <div class="section-header">
           <span class="chapter-badge">บทที่ 4</span>
-          <h2>เมนู 2: รับของเข้า &amp; เมนู 3: ตัดของ</h2>
+          <h2>เมนู 2: รับของเข้า &amp; เมนู 3: ตัดของ (รองรับวันหมดอายุ FEFO)</h2>
           <span class="role-badge role-all">User / Admin</span>
         </div>
-
-        <p>ทั้ง 2 เมนูใช้งานเหมือนกันมาก ต่างกันแค่ <strong>รับของเข้า (เพิ่มยอด)</strong> และ <strong>ตัดของ (ลดยอด)</strong></p>
 
         <ol class="steps">
           <li>
             <span class="step-num">1</span>
             <div>
-              <strong>พิมพ์ค้นหา</strong> ชื่อของใช้ รหัส หรือรายละเอียดในช่องค้นหาด้านบน (รายการการ์ดจะกรองให้ทันที)
+              <strong>ค้นหาและคลิกเลือกการ์ดของใช้</strong> ที่ต้องการ (คลิกที่ตัวการ์ดเพื่อเลือกทำรายการ หรือคลิกที่รูปเพื่อเปิดดูรายละเอียด 200&times;200)
             </div>
           </li>
           <li>
             <span class="step-num">2</span>
             <div>
-              <strong>คลิกเลือกการ์ดของใช้</strong> ที่ต้องการ (การ์ดที่ถูกเลือกจะมีกรอบสีเขียวและเครื่องหมาย ✓)
+              <strong>เมนู 2 รับของเข้า (วันหมดอายุ + เตือนล่วงหน้า):</strong>
+              กรอกจำนวนที่รับเข้า สำหรับของใช้ทั่วไปสามารถเว้นช่อง <strong>วันหมดอายุ</strong> ว่างไว้ได้
+              แต่หากเป็น <strong>ยาหรือสารเคมี</strong> เมื่อเลือกวันหมดอายุ ช่อง <strong>"เตือนล่วงหน้า (วัน)"</strong> จะแสดงขึ้นมาพร้อมปุ่มลัด
+              <code>15</code> / <code>30</code> / <code>60</code> / <code>90</code> วัน โดยระบบจะ <strong>จำค่าล่าสุดของสินค้านั้นไว้ให้รอบถัดไปอัตโนมัติ</strong>
+              (และหากกรอกวันหมดอายุที่เป็นอดีต ระบบจะขึ้นเตือนสีแดงพร้อมหน้าต่างยืนยันก่อนบันทึก)
             </div>
           </li>
           <li>
             <span class="step-num">3</span>
             <div>
-              <strong>กรอกจำนวน</strong> (ตัวเลขจำนวนเต็มมากกว่า 0) และใส่ <strong>หมายเหตุ / อ้างอิง</strong> (ไม่บังคับ เช่น เลขที่ใบส่งของ หรือชื่อผู้เบิก)
-            </div>
-          </li>
-          <li>
-            <span class="step-num">4</span>
-            <div>
-              กดปุ่มยืนยันด้านล่าง — สำหรับ <strong>3. ตัดของ</strong> จะมี <strong>หน้าต่างทวนซ้ำขนาดใหญ่</strong> ให้ตรวจยอดคงเหลือหลังตัดอีกครั้งก่อนกดยืนยัน
+              <strong>เมนู 3 ตัดของ (ตัดล็อตอัตโนมัติแบบ FEFO):</strong>
+              เมื่อของชิ้นเดิมถูกรับเข้าหลายรอบที่มีวันหมดอายุต่างกัน (เช่น รอบแรกหมดอายุอีก 30 วัน รอบสองหมดอายุอีก 60 วัน)
+              ระบบจะ <strong>ตัดจากล็อตที่ใกล้หมดอายุที่สุดก่อนโดยอัตโนมัติ (FEFO)</strong>
+              และในหน้าต่างทวนซ้ำก่อนตัดของจะแสดง <strong>สรุปล็อตที่จะถูกตัด</strong> พร้อมแบนเนอร์เตือนสีแดงหากมีล็อตที่หมดอายุแล้วรวมอยู่ด้วย
             </div>
           </li>
         </ol>
 
         <div class="mockup">
           <div class="mockup-bar">
-            <span>ภาพจำลอง: การเลือกการ์ดในหน้า 2. รับของเข้า / 3. ตัดของ</span>
-            <span>🔍 ค้นหาชื่อสินค้า หรือรหัส...</span>
+            <span>ภาพจำลอง: การเลือกการ์ดและวันหมดอายุในเมนู 2 &amp; 3</span>
+            <span>ค้นหาชื่อ รหัส หรือรายละเอียด...</span>
           </div>
           <div class="mockup-grid">
             <div class="mini-card selected">
-              <strong>✓ กระดาษถ่ายเอกสาร A4</strong><br/>
-              <span style="font-size:12px;color:var(--text-muted)">ITM-001 · ชั้น A1</span><br/>
-              <span class="pill role-all" style="margin-top:6px;">คงเหลือ: 45 รีม</span>
+              <strong>แอลกอฮอล์ 70%</strong><br/>
+              <span style="font-size:12px;color:var(--text-muted)">ชั้น B2</span><br/>
+              <span class="pill pill-ok" style="margin-top:6px;">คงเหลือ: 30 ขวด</span>
+              <span class="pill pill-warn" style="margin-top:6px;">EXP 04/01/2027</span>
             </div>
             <div class="mini-card">
-              <strong>เทปใสแพ็คกล่อง 2 นิ้ว</strong><br/>
-              <span style="font-size:12px;color:var(--text-muted)">ITM-002</span><br/>
-              <span class="pill role-all" style="margin-top:6px;">คงเหลือ: 120 ม้วน</span>
+              <strong>กระดาษถ่ายเอกสาร A4</strong><br/>
+              <span style="font-size:12px;color:var(--text-muted)">ชั้น A1</span><br/>
+              <span class="pill pill-ok" style="margin-top:6px;">คงเหลือ: 45 รีม</span>
             </div>
             <div class="mini-card">
-              <strong>สติ๊กเกอร์ความร้อน</strong><br/>
-              <span style="font-size:12px;color:var(--text-muted)">ITM-005</span><br/>
-              <span class="pill role-admin" style="margin-top:6px;">คงเหลือ: 4 ม้วน (ใกล้หมด)</span>
+              <strong>น้ำยาฆ่าเชื้อ</strong><br/>
+              <span style="font-size:12px;color:var(--text-muted)">ห้องแล็บ</span><br/>
+              <span class="pill pill-err" style="margin-top:6px;">EXP 01/12/2026</span>
             </div>
           </div>
         </div>
@@ -689,7 +863,7 @@
       <section id="ch5" class="section">
         <div class="section-header">
           <span class="chapter-badge">บทที่ 5</span>
-          <h2>เมนู 4: คลังของใช้ (Stock)</h2>
+          <h2>เมนู 4: คลังของใช้ (Stock) &amp; พิมพ์ A4</h2>
           <span class="role-badge role-all">User / Admin</span>
         </div>
 
@@ -697,21 +871,21 @@
           <li>
             <span class="step-num">1</span>
             <div>
-              แสดงรายการของใช้พร้อมรูปภาพและยอดคงเหลือชัดเจน <strong>หน้าละ 5 รายการ</strong> กดปุ่ม <strong>ก่อนหน้า / หน้าถัดไป</strong> เพื่อเลื่อนดู
+              แสดงรายการของใช้พร้อมรูปภาพ, ยอดคงเหลือ และ <strong>ป้ายล็อตวันหมดอายุ</strong> <strong>หน้าละ 5 รายการ</strong>
+              สามารถคลิกที่รูปสินค้าเพื่อเปิดดูรูปใหญ่ <code>200&times;200</code> และล็อตทั้งหมดได้ทันที
             </div>
           </li>
           <li>
             <span class="step-num">2</span>
             <div>
-              ใช้ช่องค้นหาเพื่อหาของที่ต้องการ หรือกดปุ่ม <strong>"⚠️ เฉพาะของใกล้หมด"</strong> เพื่อดูเฉพาะรายการที่ต้องสั่งซื้อเพิ่ม
+              ใช้ช่องค้นหา หรือกดปุ่มตัวกรอง <strong>"เฉพาะของใกล้หมด"</strong> และ <strong>"ใกล้หมดอายุ / หมดอายุ"</strong> (กดใช้ร่วมกันได้)
             </div>
           </li>
           <li>
             <span class="step-num">3</span>
             <div>
-              กดปุ่ม <strong>"ส่งออก / พิมพ์รายงาน"</strong> เพื่อเปิดตัวอย่างกระดาษ <strong>A4</strong> (มีช่องเซ็นชื่อผู้จัดทำและผู้ตรวจสอบ)
-              สามารถกด <strong>พิมพ์ A4</strong> หรือกด <strong>ส่งออก Excel (.xlsx)</strong> เก็บไว้ได้เลย
-              โดยทั้งการพิมพ์ A4 และการส่งออก Excel จะ <strong>อ้างอิงตามตัวกรองที่เปิดใช้อยู่ขณะนั้น</strong> (เช่น คำค้นหา และ/หรือ ตัวกรอง <em>เฉพาะของใกล้หมด</em>)
+              กดปุ่ม <strong>"ส่งออก / พิมพ์รายงาน"</strong> เพื่อเปิดตัวอย่างกระดาษ <strong>A4</strong> (7 คอลัมน์รวมวันหมดอายุใกล้สุดและช่องเซ็นชื่อ พอดีหน้ากระดาษไม่ล้นขอบ)
+              สามารถกด <strong>คัดลอกตาราง</strong>, <strong>พิมพ์ A4</strong> หรือ <strong>ส่งออก Excel (.xlsx)</strong> ตามตัวกรองที่เลือกอยู่ขณะนั้นได้ทันที
             </div>
           </li>
         </ol>
@@ -729,14 +903,14 @@
           <li>
             <span class="step-num">1</span>
             <div>
-              <strong>เพิ่มพนักงานใหม่ (ฝั่งซ้าย):</strong> กรอก <code>Username</code>, <code>Password</code>, เลือกสิทธิ์ (<code>user</code> หรือ <code>admin</code>)
+              <strong>เพิ่มพนักงานใหม่ (ฝั่งซ้าย):</strong> กรอก <code>ชื่อผู้ใช้</code>, <code>รหัสผ่าน</code>, เลือกสิทธิ์ (<code>user</code> หรือ <code>admin</code>)
               และแนบรูปโปรไฟล์ได้ (ไม่บังคับ) แล้วกด <strong>"เพิ่มบัญชีผู้ใช้"</strong>
             </div>
           </li>
           <li>
             <span class="step-num">2</span>
             <div>
-              <strong>จัดการบัญชีที่มีอยู่ (ฝั่งขวา):</strong> สามารถสลับสิทธิ์ <code>admin / user</code>, กด <strong>เปลี่ยนรูป</strong>,
+              <strong>จัดการบัญชีที่มีอยู่ (ฝั่งขวา):</strong> สลับสิทธิ์ <code>admin / user</code>, กด <strong>เปลี่ยนรูป</strong>,
               กด <strong>แก้รหัสผ่าน</strong>, หรือกด <strong>ลบ</strong> บัญชีที่ไม่ได้ใช้งานแล้วได้ทันที
             </div>
           </li>
@@ -745,12 +919,6 @@
         <div class="callout callout-warn">
           <strong>กฎความปลอดภัยบัญชีผู้ดูแลระบบ:</strong> ระบบบังคับให้ต้องมี <strong>บัญชี Admin ที่ใช้งานได้อย่างน้อย 1 บัญชีเสมอ</strong>
           จึงไม่สามารถลบหรือลดสิทธิ์ Admin คนสุดท้ายลงเป็น <code>user</code> ได้ (รวมถึงไม่สามารถลบหรือลดสิทธิ์บัญชีของตัวเองที่กำลังใช้งานอยู่)
-        </div>
-
-        <div class="callout callout-tip">
-          <strong>บัญชีฉุกเฉินของระบบ (ซ่อนจากรายชื่อปกติ):</strong> ระบบมีบัญชีหลักสำหรับกู้คืนฉุกเฉินชื่อ <code>administrator</code> (รหัสผ่านเริ่มต้น <code>administrator</code>) ที่ถูกล็อกสิทธิ์ถาวร
-          และ <strong>ตั้งใจซ่อนไว้ไม่ให้แสดงในตารางรายชื่อผู้ใช้ปกติ</strong> เพื่อป้องกันการแก้ไขหรือลบโดยไม่ได้ตั้งใจ
-          เผื่อกรณีผู้ดูแลระบบลืมรหัสผ่านหลัก จะยังสามารถล็อกอินเข้ามากู้คืนและรีเซ็ตรหัสผ่านให้บัญชีอื่นได้ครับ
         </div>
       </section>
 
@@ -766,21 +934,21 @@
           <li>
             <span class="step-num">1</span>
             <div>
-              ดูประวัติทุกอย่างที่เกิดขึ้นในโปรแกรม: ใครเข้า/ออกระบบ, ใครเพิ่ม/แก้ไข/ลบของใช้, ใครรับเข้า/ตัดออกกี่ชิ้น, คงเหลือกี่ชิ้น และเวลาที่ทำรายการ (<code>NTP</code> หรือ <code>LOCAL</code>)
+              ดูประวัติทุกอย่างที่เกิดขึ้นในโปรแกรม: ใครเข้า/ออกระบบ, เพิ่ม/แก้ไข/ลบของใช้, รับเข้าพร้อมวันหมดอายุ, ตัดออกกี่ชิ้นจากล็อตไหน
+              พร้อมแสดงวันเวลาแบบ <strong>DD/MM/YYYY HH:mm:ss</strong> และแหล่งเวลา (<code>NTP</code> หรือ <code>LOCAL</code>)
             </div>
           </li>
           <li>
             <span class="step-num">2</span>
             <div>
-              ใช้ช่องค้นหา (พิมพ์ชื่อคนหรือชื่อสินค้า) และตัวกรอง <strong>ประเภทการกระทำ</strong> เพื่อค้นหาย้อนหลังได้ทันที
+              ใช้ช่องค้นหาและตัวกรอง <strong>ประเภทการกระทำ</strong> เพื่อค้นหาย้อนหลังได้ทันที
             </div>
           </li>
           <li>
             <span class="step-num">3</span>
             <div>
               กดปุ่ม <strong>"ส่งออก / พิมพ์รายงาน"</strong> เพื่อเลือก <strong>ช่วงวันที่ (ตั้งแต่วันที่ - ถึงวันที่)</strong>
-              แล้วสั่ง <strong>พิมพ์ A4</strong> หรือ <strong>ส่งออกเป็นไฟล์ Excel (.xlsx)</strong>
-              โดยทั้งการพิมพ์ A4 และการส่งออก Excel จะ <strong>อ้างอิงตามตัวกรองทั้งหมดที่เลือกไว้</strong> (คำค้นหา, ประเภทการกระทำ และช่วงวันที่)
+              แล้วสั่ง <strong>พิมพ์ A4</strong> หรือ <strong>ส่งออกเป็นไฟล์ Excel (.xlsx)</strong> ตามตัวกรองทั้งหมดที่เลือกไว้
             </div>
           </li>
         </ol>
@@ -794,7 +962,7 @@
           <span class="role-badge role-admin">เฉพาะ Admin</span>
         </div>
 
-        <p>ข้อมูลทั้งหมด (ของใช้, รูปภาพ, บัญชีผู้ใช้, ประวัติทั้งหมด) ถูกเก็บไว้ในไฟล์เดียวชื่อ <code>stockflow.db</code> ข้างๆ ไฟล์โปรแกรม</p>
+        <p>ข้อมูลทั้งหมด (ของใช้, รูปภาพ, ล็อตวันหมดอายุ, บัญชีผู้ใช้ และประวัติทั้งหมด) เก็บไว้ในไฟล์เดียวชื่อ <code>stockflow.db</code> ข้างไฟล์โปรแกรม</p>
 
         <h3>วิธีที่ 1: ย้ายเครื่องแบบง่ายที่สุด (ก๊อปปี้โฟลเดอร์)</h3>
         <ol class="steps">
@@ -813,19 +981,18 @@
           <li>
             <span class="step-num">1</span>
             <div>
-              <strong>สำรองข้อมูล (ส่งออกเป็นไฟล์โดยตรง):</strong> เลือกกดปุ่มใดปุ่มหนึ่งเพื่อบันทึกไฟล์ลงแฟลชไดรฟ์หรือ Google Drive
+              <strong>สำรองข้อมูล (ส่งออกเป็นไฟล์โดยตรง):</strong> เลือกบันทึกไฟล์ลงแฟลชไดรฟ์หรือ Google Drive
               <ul>
                 <li><strong>"ส่งออกไฟล์ฐานข้อมูล (.db) — แนะนำ"</strong>: บันทึกไฟล์ฐานข้อมูล SQLite ทั้งก้อน (เร็ว ครบถ้วน และเหมาะที่สุดสำหรับการย้ายเครื่อง)</li>
-                <li><strong>"ส่งออกไฟล์ชุดข้อมูล (.json)"</strong>: บันทึกข้อมูลทั้งหมดเป็นไฟล์ <code>.json</code> สำหรับเก็บสำรองอีกหนึ่งรูปแบบ</li>
+                <li><strong>"ส่งออกไฟล์ชุดข้อมูล (.json)"</strong>: บันทึกข้อมูลทั้งหมดรวมล็อตวันหมดอายุเป็นไฟล์ <code>.json</code> สำหรับเก็บสำรองอีกหนึ่งรูปแบบ</li>
               </ul>
             </div>
           </li>
           <li>
             <span class="step-num">2</span>
             <div>
-              <strong>กู้คืนข้อมูล (เลือกจากไฟล์โดยตรง):</strong> กดปุ่ม
-              <strong>"เลือกไฟล์กู้คืน (.db)"</strong> หรือ <strong>"เลือกไฟล์กู้คืน (.json)"</strong> เพื่อเลือกไฟล์สำรองจากเครื่อง
-              แล้วกดยืนยัน โปรแกรมจะกู้ข้อมูลกลับมาครบและพาไปหน้า Login ใหม่เพื่อให้ข้อมูลผู้ใช้อัปเดตตรงกัน
+              <strong>กู้คืนข้อมูล (เลือกจากไฟล์โดยตรง):</strong> กด <strong>"เลือกไฟล์กู้คืน (.db)"</strong> หรือ <strong>"เลือกไฟล์กู้คืน (.json)"</strong>
+              แล้วกดยืนยัน โปรแกรมจะกู้ข้อมูลกลับมาครบและพาไปหน้าเข้าสู่ระบบใหม่เพื่อให้ข้อมูลผู้ใช้อัปเดตตรงกัน
             </div>
           </li>
         </ol>
@@ -842,30 +1009,36 @@
         <div class="faq-item">
           <div class="faq-q">ถาม: ไม่มีอินเทอร์เน็ต (ออฟไลน์) ใช้งานโปรแกรมได้ไหม?</div>
           <div>
-            <strong>ตอบ: ได้ 100% ครับ</strong> โปรแกรมจะสลับไปใช้เวลาของเครื่องคอมพิวเตอร์ (<code>LOCAL</code>) อัตโนมัติ และทำงานได้ลื่นไหลปกติ
+            <strong>ตอบ: ได้ 100%</strong> โปรแกรมจะสลับไปใช้เวลาของเครื่องคอมพิวเตอร์ (<code>LOCAL</code>) อัตโนมัติและทำงานได้ปกติทุกเมนู
+          </div>
+        </div>
+
+        <div class="faq-item">
+          <div class="faq-q">ถาม: รับยาหรือสารเคมีชิ้นเดิมเข้า 2 รอบ แต่วันหมดอายุต่างกัน ระบบจัดการอย่างไร?</div>
+          <div>
+            <strong>ตอบ:</strong> ระบบจะแยกเก็บเป็นคนละล็อตให้อัตโนมัติ และเวลา <strong>ตัดของออก</strong> จะตัดจากล็อตที่ใกล้หมดอายุที่สุดก่อนเสมอ (FEFO) พร้อมแสดงสรุปล็อตที่จะถูกตัดให้ตรวจสอบก่อนยืนยัน
           </div>
         </div>
 
         <div class="faq-item">
           <div class="faq-q">ถาม: กดลบรายการของใช้ในเมนู 1 แล้วระบบไม่ยอมให้ลบ?</div>
           <div>
-            <strong>ตอบ:</strong> เป็นเพราะของใช้รายการนั้นยังมีจำนวนคงเหลือมากกว่า 0 ครับ ให้ไปที่เมนู <strong>3. ตัดของ</strong> ตัดยอดออกให้เหลือ <code>0</code> ก่อน แล้วค่อยกลับมาลบในเมนู 1
+            <strong>ตอบ:</strong> เนื่องจากของใช้รายการนั้นยังมีจำนวนคงเหลือมากกว่า 0 ให้ไปที่เมนู <strong>3. ตัดของ</strong> ตัดยอดออกให้เหลือ <code>0</code> ก่อน แล้วค่อยกลับมาลบในเมนู 1
           </div>
         </div>
 
         <div class="faq-item">
           <div class="faq-q">ถาม: อัปโหลดรูปจากมือถือที่ไฟล์ใหญ่ๆ ได้ไหม?</div>
           <div>
-            <strong>ตอบ: ได้เลยครับ</strong> รองรับไฟล์ <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.bmp</code> และ <code>.gif</code> โปรแกรมจะย่อขนาดให้ไม่เกิน 500×500 px ให้อัตโนมัติโดยไม่ต้องแต่งรูปก่อน
+            <strong>ตอบ: ได้เลย</strong> รองรับไฟล์ <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.bmp</code> และ <code>.gif</code> โปรแกรมจะย่อขนาดไม่เกิน 500&times;500 px ให้อัตโนมัติ
           </div>
         </div>
 
         <div class="faq-item">
-          <div class="faq-q">ถาม: ลืมรหัสผ่านของ Admin หรือ User หรือทำไมไม่เห็นบัญชี <code>administrator</code> ในรายชื่อผู้ใช้?</div>
+          <div class="faq-q">ถาม: ลืมรหัสผ่านของพนักงานหรือผู้ดูแลระบบ ต้องทำอย่างไร?</div>
           <div>
-            <strong>ตอบ:</strong> ให้ผู้ดูแลระบบเข้าเมนู <strong>5. บัญชีผู้ใช้</strong> แล้วกดปุ่ม <strong>แก้รหัสผ่าน</strong> ให้ได้เลย
-            สำหรับบัญชีฉุกเฉิน <code>administrator</code> (รหัสผ่านเริ่มต้น <code>administrator</code>) ระบบ<strong>ตั้งใจซ่อนไว้ไม่ให้แสดงในตารางรายชื่อผู้ใช้ปกติ</strong>เพื่อความปลอดภัย แต่สามารถใช้ล็อกอินเข้ามากู้คืนและรีเซ็ตรหัสผ่านให้ Admin หลักได้ตลอดเวลา
-            นอกจากนี้ ระบบยังบังคับให้ต้องมี <strong>บัญชี Admin ที่ใช้งานได้อย่างน้อย 1 บัญชีเสมอ</strong> จึงไม่สามารถลบหรือลดสิทธิ์ Admin คนสุดท้ายได้ครับ
+            <strong>ตอบ:</strong> ให้ผู้ดูแลระบบ (Admin) เข้าเมนู <strong>5. บัญชีผู้ใช้</strong> แล้วกดปุ่ม <strong>แก้รหัสผ่าน</strong> ของบัญชีนั้นเพื่อตั้งรหัสผ่านใหม่ได้ทันที
+            ทั้งนี้ระบบบังคับให้ต้องมีบัญชี Admin ที่ใช้งานได้อย่างน้อย 1 บัญชีเสมอ เพื่อป้องกันการไม่มีผู้ดูแลระบบ
           </div>
         </div>
       </section>

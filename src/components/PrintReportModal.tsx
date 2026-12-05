@@ -5,6 +5,11 @@ import { api, extractErrorMessage } from "../api";
 import { getActionLabel } from "../i18n";
 import type { Lang, LogEntryDto, ProductDto } from "../types";
 import {
+  getExpiryStatus,
+  getLocalTodayIso,
+  isExpiringOrExpired,
+} from "../utils/expiry";
+import {
   formatDisplayDate,
   formatDisplayDateTime,
   formatLocalDisplayNow,
@@ -21,6 +26,7 @@ interface PrintReportModalProps {
   search?: string;
   actionFilter?: string;
   lowOnly?: boolean;
+  expiringOnly?: boolean;
   lang: Lang;
   onClose: () => void;
   onToast: (msg: string, type?: "success" | "error") => void;
@@ -37,6 +43,7 @@ export function PrintReportModal({
   search = "",
   actionFilter = "",
   lowOnly = false,
+  expiringOnly = false,
   lang,
   onClose,
   onToast,
@@ -111,19 +118,57 @@ export function PrintReportModal({
     };
   }, [open, mode, search, actionFilter, dateFrom, dateTo, logs, lang, onToast]);
 
-  const filteredStockItems = useMemo(() => {
+  const todayIso = getLocalTodayIso(timeOffsetMs);
+
+  const stockReportRows = useMemo(() => {
     if (mode !== "stock") return [];
     const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      if (lowOnly && item.quantity >= item.min_qty) return false;
-      if (!q) return true;
-      return (
-        item.item_code.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q)
-      );
-    });
-  }, [mode, items, search, lowOnly]);
+    const rows: Array<{
+      key: string;
+      item: ProductDto;
+      qty: number;
+      expiryDate: string | null;
+    }> = [];
+
+    for (const item of items) {
+      if (lowOnly && item.quantity >= item.min_qty) continue;
+      if (q) {
+        const matches =
+          item.item_code.toLowerCase().includes(q) ||
+          item.name.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q);
+        if (!matches) continue;
+      }
+
+      const batches = item.batches ?? [];
+      if (batches.length === 0) {
+        if (!expiringOnly) {
+          rows.push({
+            key: `${item.id}-empty`,
+            item,
+            qty: item.quantity,
+            expiryDate: item.nearest_expiry,
+          });
+        }
+      } else {
+        for (const b of batches) {
+          if (
+            expiringOnly &&
+            !isExpiringOrExpired(b.expiry_date, todayIso, item.expiry_warn_days)
+          ) {
+            continue;
+          }
+          rows.push({
+            key: `${item.id}-b-${b.id}-${b.expiry_date ?? "none"}`,
+            item,
+            qty: b.quantity,
+            expiryDate: b.expiry_date,
+          });
+        }
+      }
+    }
+    return rows;
+  }, [mode, items, search, lowOnly, expiringOnly, todayIso]);
 
   if (!open) return null;
 
@@ -155,7 +200,7 @@ export function PrintReportModal({
 
       const count =
         mode === "stock"
-          ? await api.exportStockXlsx(dest, search, lowOnly)
+          ? await api.exportStockXlsx(dest, search, lowOnly, expiringOnly)
           : await api.exportLogsXlsx(dest, search, actionFilter, dateFrom, dateTo);
       onToast(
         isEn
@@ -169,25 +214,42 @@ export function PrintReportModal({
     }
   }
 
+  function formatPrintExpiry(
+    expiry: string | null | undefined,
+    warnDays?: number
+  ): string {
+    if (!expiry) return "-";
+    const dmy = formatDisplayDate(expiry);
+    const st = getExpiryStatus(expiry, todayIso, warnDays);
+    if (st === "expired") {
+      return isEn ? `${dmy} (Expired)` : `${dmy} (หมดอายุ)`;
+    }
+    if (st === "expiring_soon") {
+      return isEn ? `${dmy} (Expiring)` : `${dmy} (ใกล้หมดอายุ)`;
+    }
+    return dmy;
+  }
+
   async function handleCopyTsv() {
     let tsv = "";
     if (mode === "stock") {
       const header = (
         isEn
-          ? ["#", "Code", "Item Name", "In Stock", "Unit", "Status"]
-          : ["ลำดับ", "รหัส", "ชื่อของใช้", "คงเหลือ", "หน่วยนับ", "สถานะ"]
+          ? ["#", "Code", "Item Name", "In Stock", "Unit", "Expiry Date", "Status"]
+          : ["ลำดับ", "รหัส", "ชื่อของใช้", "คงเหลือ", "หน่วยนับ", "วันหมดอายุ", "สถานะ"]
       ).join("\t");
-      const rows = filteredStockItems.map((item, idx) =>
+      const rows = stockReportRows.map((row, idx) =>
         [
           idx + 1,
-          item.item_code,
-          item.name,
-          item.quantity,
-          item.unit,
-          item.quantity < item.min_qty
+          row.item.item_code,
+          row.item.name,
+          row.qty,
+          row.item.unit,
+          formatPrintExpiry(row.expiryDate, row.item.expiry_warn_days),
+          row.item.quantity < row.item.min_qty
             ? isEn
-              ? `Low (< ${item.min_qty})`
-              : `ใกล้หมด (< ${item.min_qty})`
+              ? `Low (< ${row.item.min_qty})`
+              : `ใกล้หมด (< ${row.item.min_qty})`
             : isEn
               ? "Normal"
               : "ปกติ",
@@ -251,8 +313,8 @@ export function PrintReportModal({
           <div className="text-body-sm text-slate-600 mt-0.5">
             {mode === "stock"
               ? isEn
-                ? `Total ${filteredStockItems.length.toLocaleString()} items${lowOnly ? " (Low stock only)" : ""}`
-                : `จำนวนรายการทั้งหมด ${filteredStockItems.length.toLocaleString()} รายการ${lowOnly ? " (เฉพาะของใกล้หมด)" : ""}`
+                ? `Total ${stockReportRows.length.toLocaleString()} rows${lowOnly ? " (Low stock)" : ""}${expiringOnly ? " (Expiring / Expired)" : ""}`
+                : `จำนวนรายการทั้งหมด ${stockReportRows.length.toLocaleString()} แถว${lowOnly ? " (เฉพาะของใกล้หมด)" : ""}${expiringOnly ? " (ใกล้หมดอายุ/หมดอายุ)" : ""}`
               : `${rangeLabel} (${fetchedLogs.length.toLocaleString()} ${isEn ? "rows" : "รายการ"})`}
           </div>
         </div>
@@ -269,12 +331,13 @@ export function PrintReportModal({
       <table className="w-full table-fixed text-left border-collapse border border-slate-300">
         {mode === "stock" ? (
           <colgroup>
-            <col className="w-[6%]" />
-            <col className="w-[15%]" />
-            <col className="w-[35%]" />
+            <col className="w-[5%]" />
             <col className="w-[13%]" />
-            <col className="w-[11%]" />
-            <col className="w-[20%]" />
+            <col className="w-[29%]" />
+            <col className="w-[10%]" />
+            <col className="w-[9%]" />
+            <col className="w-[17%]" />
+            <col className="w-[17%]" />
           </colgroup>
         ) : (
           <colgroup>
@@ -300,7 +363,10 @@ export function PrintReportModal({
                 {isEn ? "In Stock" : "คงเหลือ"}
               </th>
               <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
-                {isEn ? "Unit" : "หน่วยนับ"}
+                {isEn ? "Unit" : "หน่วย"}
+              </th>
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
+                {isEn ? "Expiry Date" : "วันหมดอายุ"}
               </th>
               <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Status" : "สถานะ"}
@@ -327,42 +393,45 @@ export function PrintReportModal({
             </tr>
           )}
         </thead>
-        <tbody className="divide-y divide-slate-200">
+        <tbody>
           {mode === "stock" ? (
-            filteredStockItems.length === 0 ? (
+            stockReportRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={6}
+                  colSpan={7}
                   className="border border-slate-200 px-3 py-6 text-center text-body-md text-slate-500"
                 >
                   {isEn ? "No matching items" : "ไม่พบรายการของใช้ตามเงื่อนไขที่เลือก"}
                 </td>
               </tr>
             ) : (
-              filteredStockItems.map((item, idx) => {
-                const isLow = item.quantity < item.min_qty;
+              stockReportRows.map((row, idx) => {
+                const isLow = row.item.quantity < row.item.min_qty;
                 return (
-                  <tr key={item.id}>
+                  <tr key={row.key}>
                     <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm text-center">
                       {idx + 1}
                     </td>
                     <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm break-words">
-                      {item.item_code}
+                      {row.item.item_code}
                     </td>
                     <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
-                      {item.name}
+                      {row.item.name}
                     </td>
                     <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm text-right break-words">
-                      {item.quantity.toLocaleString()}
+                      {row.qty.toLocaleString()}
                     </td>
                     <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
-                      {item.unit}
+                      {row.item.unit}
+                    </td>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm break-words">
+                      {formatPrintExpiry(row.expiryDate, row.item.expiry_warn_days)}
                     </td>
                     <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
                       {isLow
                         ? isEn
-                          ? `Low (< ${item.min_qty})`
-                          : `ใกล้หมด (< ${item.min_qty})`
+                          ? `Low (< ${row.item.min_qty})`
+                          : `ใกล้หมด (< ${row.item.min_qty})`
                         : isEn
                           ? "Normal"
                           : "ปกติ"}

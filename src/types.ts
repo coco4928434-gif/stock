@@ -28,6 +28,13 @@ export interface AuthStatus {
   current_user: UserPublic | null;
 }
 
+export interface ProductBatchDto {
+  id: number;
+  product_id: number;
+  expiry_date: string | null;
+  quantity: number;
+}
+
 export interface ProductDto {
   id: number;
   item_code: string;
@@ -37,6 +44,9 @@ export interface ProductDto {
   min_qty: number;
   image_data_url: string | null;
   quantity: number;
+  expiry_warn_days: number;
+  nearest_expiry: string | null;
+  batches: ProductBatchDto[];
   created_at: string;
   updated_at: string;
 }

@@ -8,6 +8,12 @@ pub const MAX_IMAGE_DIM: u32 = 500;
 pub const MAX_UPLOAD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_RESTORE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_BACKUP_JSON_BYTES: u64 = 50 * 1024 * 1024;
+pub const EXPIRY_SOON_DAYS: i64 = 30;
+pub const MAX_EXPIRY_WARN_DAYS: i64 = 3650;
+
+fn default_expiry_warn_days() -> i64 {
+    EXPIRY_SOON_DAYS
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPublic {
@@ -27,6 +33,14 @@ pub struct AuthStatus {
     pub current_user: Option<UserPublic>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProductBatchDto {
+    pub id: i64,
+    pub product_id: i64,
+    pub expiry_date: Option<String>,
+    pub quantity: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProductDto {
     pub id: i64,
@@ -37,6 +51,9 @@ pub struct ProductDto {
     pub min_qty: i64,
     pub image_data_url: Option<String>,
     pub quantity: i64,
+    pub expiry_warn_days: i64,
+    pub nearest_expiry: Option<String>,
+    pub batches: Vec<ProductBatchDto>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -132,6 +149,12 @@ pub struct BackupUserRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupBatchRecord {
+    pub expiry_date: Option<String>,
+    pub quantity: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupProductRecord {
     pub item_code: String,
     pub name: String,
@@ -141,6 +164,10 @@ pub struct BackupProductRecord {
     pub image_data_url: Option<String>,
     pub quantity: i64,
     pub is_deleted: bool,
+    #[serde(default = "default_expiry_warn_days")]
+    pub expiry_warn_days: i64,
+    #[serde(default)]
+    pub batches: Vec<BackupBatchRecord>,
     pub created_at: String,
     pub updated_at: String,
 }

@@ -1,29 +1,65 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { getT } from "../i18n";
 import type { DashboardStats, Lang, ProductDto, Role, ViewId } from "../types";
+import { getExpiryStatus, getLocalTodayIso } from "../utils/expiry";
+import { formatDisplayDate } from "./LiveClock";
 import { ProductThumb } from "./ProductThumb";
 
 interface HomeViewProps {
   stats: DashboardStats;
+  allItems: ProductDto[];
   lowStockItems: ProductDto[];
+  timeOffsetMs: number;
   userRole: Role;
   lang: Lang;
   onNavigate: (view: ViewId) => void;
   onRestockItem: (productId: number) => void;
+  onStockOutItem: (productId: number) => void;
 }
 
 const BACKUP_REMINDER_DISMISSED_KEY = "stockflow_backup_reminder_dismissed";
 
 export function HomeView({
   stats,
+  allItems,
   lowStockItems,
+  timeOffsetMs,
   userRole,
   lang,
   onNavigate,
   onRestockItem,
+  onStockOutItem,
 }: HomeViewProps) {
   const isAdmin = userRole === "admin";
   const t = getT(lang);
+  const todayIso = getLocalTodayIso(timeOffsetMs);
+
+  const expiringBatches = useMemo(() => {
+    const rows: Array<{
+      key: string;
+      product: ProductDto;
+      expiryDate: string;
+      qty: number;
+      status: "expired" | "expiring_soon";
+    }> = [];
+    for (const item of allItems) {
+      for (const b of item.batches ?? []) {
+        if (!b.expiry_date || b.quantity <= 0) continue;
+        const status = getExpiryStatus(b.expiry_date, todayIso, item.expiry_warn_days);
+        if (status === "expired" || status === "expiring_soon") {
+          rows.push({
+            key: `${item.id}-${b.id}-${b.expiry_date}`,
+            product: item,
+            expiryDate: b.expiry_date,
+            qty: b.quantity,
+            status,
+          });
+        }
+      }
+    }
+    rows.sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+    return rows;
+  }, [allItems, todayIso]);
   const [backupReminderDismissed, setBackupReminderDismissed] = useState(() => {
     try {
       return sessionStorage.getItem(BACKUP_REMINDER_DISMISSED_KEY) === "1";
@@ -198,59 +234,146 @@ export function HomeView({
         </div>
       )}
 
-      {/* Low Stock Items Alert Window */}
-      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-light-outline-variant pb-3">
-          <div className="flex items-center gap-2.5">
-            <span className="material-symbols-outlined text-headline-md text-warning" aria-hidden="true">
-              warning
+      {/* 2-Column Alert Grid: Low Stock + Expiring / Expired */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        {/* Low Stock Items Alert Card */}
+        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-light-outline-variant pb-3">
+            <div className="flex items-center gap-2.5">
+              <span className="material-symbols-outlined text-headline-md text-warning" aria-hidden="true">
+                warning
+              </span>
+              <h2 className="font-headline text-headline-sm text-light-on-surface">
+                {t.lowStockTitle}
+              </h2>
+            </div>
+            <span
+              className={`font-label text-label-sm px-2.5 py-0.5 rounded-md tabular-nums ${
+                lowStockItems.length === 0
+                  ? "bg-success-container text-on-success-container"
+                  : "bg-warning-container text-on-warning-container"
+              }`}
+            >
+              {lowStockItems.length} {t.dynItemCount}
             </span>
-            <h2 className="font-headline text-headline-sm text-light-on-surface">
-              {t.lowStockTitle}
-            </h2>
           </div>
-          <span
-            className={`font-label text-label-sm px-2.5 py-0.5 rounded-md tabular-nums ${
-              lowStockItems.length === 0
-                ? "bg-success-container text-on-success-container"
-                : "bg-warning-container text-on-warning-container"
-            }`}
-          >
-            {lowStockItems.length} {t.dynItemCount}
-          </span>
-        </div>
 
-        {lowStockItems.length === 0 ? (
-          <div className="text-body-sm text-light-on-surface-variant">{t.allStockGood}</div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {lowStockItems.map((item) => (
-              <div
-                key={item.id}
-                className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <ProductThumb src={item.image_data_url} alt={item.name} sizeClass="w-12 h-12" />
-                  <div className="min-w-0">
-                    <div className="font-medium text-body-md text-light-on-surface truncate">
-                      {item.name}
-                    </div>
-                    <div className="font-mono text-mono-sm text-warning tabular-nums">
-                      {t.dynLeft} {item.quantity} {item.unit} (&lt; {item.min_qty})
+          {lowStockItems.length === 0 ? (
+            <div className="text-body-sm text-light-on-surface-variant">{t.allStockGood}</div>
+          ) : (
+            <div className="flex flex-col gap-2.5 max-h-72 overflow-y-auto pr-1">
+              {lowStockItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ProductThumb src={item.image_data_url} alt={item.name} sizeClass="w-11 h-11" />
+                    <div className="min-w-0">
+                      <div className="font-medium text-body-md text-light-on-surface truncate">
+                        {item.name}
+                      </div>
+                      <div className="font-mono text-mono-sm text-warning tabular-nums">
+                        {t.dynLeft} {item.quantity} {item.unit} (&lt; {item.min_qty})
+                      </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => onRestockItem(item.id)}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change active:scale-[0.98]"
+                  >
+                    {t.dynRestock}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onRestockItem(item.id)}
-                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change active:scale-[0.98]"
-                >
-                  {t.dynRestock}
-                </button>
-              </div>
-            ))}
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Expiring / Expired Items Alert Card */}
+        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-light-outline-variant pb-3">
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`material-symbols-outlined text-headline-md ${
+                  expiringBatches.some((b) => b.status === "expired")
+                    ? "text-light-error"
+                    : "text-warning"
+                }`}
+                aria-hidden="true"
+              >
+                event_busy
+              </span>
+              <h2 className="font-headline text-headline-sm text-light-on-surface">
+                {t.expiringTitle}
+              </h2>
+            </div>
+            <span
+              className={`font-label text-label-sm px-2.5 py-0.5 rounded-md tabular-nums ${
+                expiringBatches.length === 0
+                  ? "bg-success-container text-on-success-container"
+                  : expiringBatches.some((b) => b.status === "expired")
+                    ? "bg-light-error-container text-light-on-error-container"
+                    : "bg-warning-container text-on-warning-container"
+              }`}
+            >
+              {expiringBatches.length} {t.dynItemCount}
+            </span>
           </div>
-        )}
+
+          {expiringBatches.length === 0 ? (
+            <div className="text-body-sm text-light-on-surface-variant">{t.allExpiryGood}</div>
+          ) : (
+            <div className="flex flex-col gap-2.5 max-h-72 overflow-y-auto pr-1">
+              {expiringBatches.map((row) => (
+                <div
+                  key={row.key}
+                  className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ProductThumb
+                      src={row.product.image_data_url}
+                      alt={row.product.name}
+                      sizeClass="w-11 h-11"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-medium text-body-md text-light-on-surface truncate">
+                          {row.product.name}
+                        </span>
+                        <span
+                          className={`font-label text-label-sm px-1.5 py-0.5 rounded-md shrink-0 ${
+                            row.status === "expired"
+                              ? "bg-light-error-container text-light-on-error-container"
+                              : "bg-warning-container text-on-warning-container"
+                          }`}
+                        >
+                          {row.status === "expired" ? t.expiredTag : t.expiringSoonTag}
+                        </span>
+                      </div>
+                      <div
+                        className={`font-mono text-mono-sm tabular-nums ${
+                          row.status === "expired" ? "text-light-error" : "text-warning"
+                        }`}
+                      >
+                        EXP {formatDisplayDate(row.expiryDate)} · {row.qty.toLocaleString()}{" "}
+                        {row.product.unit}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStockOutItem(row.product.id)}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors duration-state-change active:scale-[0.98]"
+                  >
+                    {t.dynStockOut}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 7-Button Visual Grid */}

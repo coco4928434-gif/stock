@@ -2,10 +2,11 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
+use chrono::{Local, NaiveDate};
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -15,10 +16,11 @@ use crate::image_proc::{
     blob_to_data_url, data_url_to_blob_limited, normalize_product_image,
 };
 use crate::models::{
-    BackupLogRecord, BackupProductRecord, BackupSnapshot, BackupUserRecord, DashboardStats, DbInfo,
-    LogEntryDto, LogsResponse, ProductDto, ProductsResponse, StockActionResult, StockPageResponse,
-    TimeResult, UserPublic, MAX_ACTIVE_PRODUCTS, MAX_BACKUP_JSON_BYTES, MAX_LOG_ROWS,
-    MAX_PRODUCT_QUANTITY, MAX_RESTORE_IMAGE_BYTES, NEAR_LOG_LIMIT,
+    BackupBatchRecord, BackupLogRecord, BackupProductRecord, BackupSnapshot, BackupUserRecord,
+    DashboardStats, DbInfo, LogEntryDto, LogsResponse, ProductBatchDto, ProductDto,
+    ProductsResponse, StockActionResult, StockPageResponse, TimeResult, UserPublic,
+    EXPIRY_SOON_DAYS, MAX_ACTIVE_PRODUCTS, MAX_BACKUP_JSON_BYTES, MAX_EXPIRY_WARN_DAYS,
+    MAX_LOG_ROWS, MAX_PRODUCT_QUANTITY, MAX_RESTORE_IMAGE_BYTES, NEAR_LOG_LIMIT,
 };
 
 const MAX_STOCK_PAGE_SIZE: usize = 500;
@@ -240,6 +242,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             min_qty INTEGER NOT NULL DEFAULT 5,
             image_blob BLOB NULL,
             quantity INTEGER NOT NULL DEFAULT 0,
+            expiry_warn_days INTEGER NOT NULL DEFAULT 30,
             is_deleted INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -262,9 +265,22 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             value TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS product_batches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            expiry_date TEXT NULL CHECK(expiry_date IS NULL OR length(expiry_date) = 10),
+            quantity INTEGER NOT NULL CHECK(quantity > 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE INDEX IF NOT EXISTS idx_products_active ON products(is_deleted, id);
         DROP INDEX IF EXISTS idx_logs_order;
         CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action_type);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_batches_product_expiry
+            ON product_batches(product_id, COALESCE(expiry_date, ''));
+        CREATE INDEX IF NOT EXISTS idx_batches_expiry
+            ON product_batches(expiry_date) WHERE expiry_date IS NOT NULL;
         ",
     )
     .map_err(|e| format!("สร้างโครงสร้างฐานข้อมูลไม่สำเร็จ: {e}"))?;
@@ -302,6 +318,13 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("อัปเกรดตาราง products (min_qty) ไม่สำเร็จ: {e}"))?;
     }
+    if !table_has_column(conn, "products", "expiry_warn_days")? {
+        conn.execute(
+            "ALTER TABLE products ADD COLUMN expiry_warn_days INTEGER NOT NULL DEFAULT 30",
+            [],
+        )
+        .map_err(|e| format!("อัปเกรดตาราง products (expiry_warn_days) ไม่สำเร็จ: {e}"))?;
+    }
 
     // Backfill empty item_code for legacy rows
     conn.execute(
@@ -309,6 +332,18 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         [],
     )
     .map_err(|e| format!("อัปเดตรหัสสินค้าเริ่มต้นไม่สำเร็จ: {e}"))?;
+
+    // Backfill legacy active products with quantity > 0 and no batches into an undated batch
+    conn.execute(
+        "INSERT INTO product_batches (product_id, expiry_date, quantity, created_at, updated_at)
+         SELECT p.id, NULL, p.quantity, p.created_at, p.updated_at
+         FROM products p
+         WHERE p.is_deleted = 0
+           AND p.quantity > 0
+           AND NOT EXISTS (SELECT 1 FROM product_batches b WHERE b.product_id = p.id)",
+        [],
+    )
+    .map_err(|e| format!("สร้างล็อตเริ่มต้นสำหรับสต็อกเดิมไม่สำเร็จ: {e}"))?;
 
     Ok(())
 }
@@ -448,6 +483,62 @@ fn validate_restore_source_db(src: &Connection) -> Result<(), String> {
         .unwrap_or(false);
     if !has_tables {
         return Err("ไฟล์ฐานข้อมูลที่เลือกไม่ใช่ไฟล์สำรองของ StockFlow".to_string());
+    }
+
+    // 4. Verify foreign keys and product_batches invariants if product_batches exists
+    let mut fk_stmt = src
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(|e| format!("ตรวจสอบ foreign_key_check ไม่สำเร็จ: {e}"))?;
+    let fk_has_error = fk_stmt
+        .exists([])
+        .map_err(|e| format!("อ่านผล foreign_key_check ไม่สำเร็จ: {e}"))?;
+    if fk_has_error {
+        return Err("ไฟล์ฐานข้อมูลสำรองมีความสัมพันธ์ข้อมูล (foreign key) ไม่สมบูรณ์".to_string());
+    }
+    drop(fk_stmt);
+
+    let has_batches_table: bool = src
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='product_batches')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if has_batches_table {
+        let mut b_stmt = src
+            .prepare("SELECT expiry_date, quantity FROM product_batches")
+            .map_err(|e| format!("ตรวจสอบตารางล็อตสินค้าไม่สำเร็จ: {e}"))?;
+        let b_rows = b_stmt
+            .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| format!("อ่านข้อมูลล็อตสินค้าไม่สำเร็จ: {e}"))?;
+        for row in b_rows {
+            let (exp, qty) = row.map_err(|e| format!("แปลงข้อมูลล็อตสินค้าไม่สำเร็จ: {e}"))?;
+            if qty <= 0 || qty > MAX_PRODUCT_QUANTITY {
+                return Err("พบจำนวนล็อตสินค้าไม่ถูกต้องในไฟล์ฐานข้อมูลสำรอง".to_string());
+            }
+            if let Some(ref s) = exp {
+                if s.is_empty() || normalize_and_validate_expiry_date(Some(s))?.is_none() {
+                    return Err("พบรูปแบบวันหมดอายุไม่ถูกต้องในไฟล์ฐานข้อมูลสำรอง".to_string());
+                }
+            }
+        }
+        drop(b_stmt);
+
+        let drifted: bool = src
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM products p
+                    WHERE p.is_deleted = 0
+                      AND EXISTS(SELECT 1 FROM product_batches b WHERE b.product_id = p.id)
+                      AND p.quantity != COALESCE((SELECT SUM(b.quantity) FROM product_batches b WHERE b.product_id = p.id), 0)
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(true);
+        if drifted {
+            return Err("ยอดรวมล็อตสินค้าไม่ตรงกับยอดคงเหลือในไฟล์ฐานข้อมูลสำรอง".to_string());
+        }
     }
 
     Ok(())
@@ -1298,8 +1389,102 @@ pub fn delete_user(
     Ok(())
 }
 
+fn normalize_and_validate_expiry_date(input: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = input else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() != 10 {
+        return Err("รูปแบบวันหมดอายุไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)".to_string());
+    }
+    let parsed = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .map_err(|_| "รูปแบบวันหมดอายุไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)".to_string())?;
+    if parsed.format("%Y-%m-%d").to_string() != trimmed {
+        return Err("รูปแบบวันหมดอายุไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn format_expiry_dmy(iso: &str) -> String {
+    if iso.len() == 10 && iso.as_bytes().get(4) == Some(&b'-') && iso.as_bytes().get(7) == Some(&b'-')
+    {
+        format!("{}/{}/{}", &iso[8..10], &iso[5..7], &iso[0..4])
+    } else {
+        iso.to_string()
+    }
+}
+
+fn local_today_iso() -> String {
+    Local::now().date_naive().format("%Y-%m-%d").to_string()
+}
+
+fn load_product_batches(conn: &Connection, product_id: i64) -> Result<Vec<ProductBatchDto>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, product_id, expiry_date, quantity
+             FROM product_batches
+             WHERE product_id = ?1 AND quantity > 0
+             ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END ASC, expiry_date ASC, id ASC",
+        )
+        .map_err(|e| format!("เตรียมคำสั่งอ่านล็อตสินค้าไม่สำเร็จ: {e}"))?;
+    let rows = stmt
+        .query_map(params![product_id], |r| {
+            Ok(ProductBatchDto {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                expiry_date: r.get(2)?,
+                quantity: r.get(3)?,
+            })
+        })
+        .map_err(|e| format!("อ่านล็อตสินค้าไม่สำเร็จ: {e}"))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| format!("แปลงล็อตสินค้าไม่สำเร็จ: {e}"))?);
+    }
+    Ok(out)
+}
+
+fn hydrate_product_batches(conn: &Connection, products: &mut [ProductDto]) -> Result<(), String> {
+    if products.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, product_id, expiry_date, quantity
+             FROM product_batches
+             WHERE quantity > 0
+             ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END ASC, expiry_date ASC, id ASC",
+        )
+        .map_err(|e| format!("เตรียมคำสั่งอ่านล็อตสินค้าทั้งหมดไม่สำเร็จ: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(ProductBatchDto {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                expiry_date: r.get(2)?,
+                quantity: r.get(3)?,
+            })
+        })
+        .map_err(|e| format!("อ่านล็อตสินค้าทั้งหมดไม่สำเร็จ: {e}"))?;
+    let mut by_product: HashMap<i64, Vec<ProductBatchDto>> = HashMap::new();
+    for r in rows {
+        let batch = r.map_err(|e| format!("แปลงล็อตสินค้าไม่สำเร็จ: {e}"))?;
+        by_product.entry(batch.product_id).or_default().push(batch);
+    }
+    for p in products.iter_mut() {
+        let batches = by_product.remove(&p.id).unwrap_or_default();
+        p.nearest_expiry = batches.first().and_then(|b| b.expiry_date.clone());
+        p.batches = batches;
+    }
+    Ok(())
+}
+
 fn map_product_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductDto> {
     let blob: Option<Vec<u8>> = row.get(5)?;
+    let warn_days: i64 = row.get(8)?;
     Ok(ProductDto {
         id: row.get(0)?,
         item_code: row.get(1)?,
@@ -1309,12 +1494,16 @@ fn map_product_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductDto> {
         min_qty: row.get(6)?,
         image_data_url: blob.as_deref().map(blob_to_data_url),
         quantity: row.get(7)?,
-        created_at: row.get(8)?,
-        updated_at: row.get(9)?,
+        expiry_warn_days: warn_days.clamp(1, MAX_EXPIRY_WARN_DAYS),
+        nearest_expiry: None,
+        batches: Vec::new(),
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
     })
 }
 
 fn map_product_export_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductDto> {
+    let warn_days: i64 = row.get(7)?;
     Ok(ProductDto {
         id: row.get(0)?,
         item_code: row.get(1)?,
@@ -1324,16 +1513,19 @@ fn map_product_export_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductDt
         min_qty: row.get(5)?,
         image_data_url: None,
         quantity: row.get(6)?,
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
+        expiry_warn_days: warn_days.clamp(1, MAX_EXPIRY_WARN_DAYS),
+        nearest_expiry: None,
+        batches: Vec::new(),
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
     })
 }
 
 const PRODUCT_SELECT_COLS: &str =
-    "id, item_code, name, description, unit, image_blob, min_qty, quantity, created_at, updated_at";
+    "id, item_code, name, description, unit, image_blob, min_qty, quantity, expiry_warn_days, created_at, updated_at";
 
 const PRODUCT_EXPORT_COLS: &str =
-    "id, item_code, name, description, unit, min_qty, quantity, created_at, updated_at";
+    "id, item_code, name, description, unit, min_qty, quantity, expiry_warn_days, created_at, updated_at";
 
 pub fn list_products(conn: &Connection) -> Result<ProductsResponse, String> {
     let sql = format!(
@@ -1351,6 +1543,7 @@ pub fn list_products(conn: &Connection) -> Result<ProductsResponse, String> {
     for r in rows {
         items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
     }
+    hydrate_product_batches(conn, &mut items)?;
     let active_count = items.len();
     let next_item_code = generate_next_item_code(conn)?;
     Ok(ProductsResponse {
@@ -1365,49 +1558,42 @@ pub fn list_products_for_export(
     conn: &Connection,
     search: &str,
     low_only: bool,
+    expiring_only: bool,
 ) -> Result<Vec<ProductDto>, String> {
     let search_trimmed = search.trim();
-    let low_clause = if low_only {
-        " AND quantity < min_qty"
-    } else {
-        ""
-    };
+    let pattern = escape_like_pattern(search_trimmed);
+    let today_iso = local_today_iso();
+    let low_flag: i64 = if low_only { 1 } else { 0 };
+    let exp_flag: i64 = if expiring_only { 1 } else { 0 };
+    let has_search: i64 = if search_trimmed.is_empty() { 0 } else { 1 };
 
+    let sql = format!(
+        "SELECT {PRODUCT_EXPORT_COLS} FROM products
+         WHERE is_deleted = 0
+           AND (?1 = 0 OR quantity < min_qty)
+           AND (?2 = 0 OR EXISTS (
+               SELECT 1 FROM product_batches b
+               WHERE b.product_id = products.id
+                 AND b.expiry_date IS NOT NULL
+                 AND b.expiry_date <= date(?3, '+' || products.expiry_warn_days || ' days')
+           ))
+           AND (?4 = 0 OR name LIKE ?5 ESCAPE '\\' OR item_code LIKE ?5 ESCAPE '\\' OR description LIKE ?5 ESCAPE '\\')
+         ORDER BY id ASC"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("เตรียมคำสั่งส่งออกรายการของไม่สำเร็จ: {e}"))?;
+    let rows = stmt
+        .query_map(
+            params![low_flag, exp_flag, today_iso, has_search, pattern],
+            map_product_export_row,
+        )
+        .map_err(|e| format!("อ่านรายการของเพื่อส่งออกไม่สำเร็จ: {e}"))?;
     let mut items = Vec::new();
-    if search_trimmed.is_empty() {
-        let sql = format!(
-            "SELECT {PRODUCT_EXPORT_COLS} FROM products
-             WHERE is_deleted = 0{low_clause}
-             ORDER BY id ASC"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| format!("เตรียมคำสั่งส่งออกรายการของไม่สำเร็จ: {e}"))?;
-        let rows = stmt
-            .query_map([], map_product_export_row)
-            .map_err(|e| format!("อ่านรายการของเพื่อส่งออกไม่สำเร็จ: {e}"))?;
-        for r in rows {
-            items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
-        }
-    } else {
-        let pattern = escape_like_pattern(search_trimmed);
-        let sql = format!(
-            "SELECT {PRODUCT_EXPORT_COLS} FROM products
-             WHERE is_deleted = 0{low_clause}
-               AND (name LIKE ?1 ESCAPE '\\' OR item_code LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\')
-             ORDER BY id ASC"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| format!("เตรียมคำสั่งส่งออกรายการของไม่สำเร็จ: {e}"))?;
-        let rows = stmt
-            .query_map(params![pattern], map_product_export_row)
-            .map_err(|e| format!("อ่านรายการของเพื่อส่งออกไม่สำเร็จ: {e}"))?;
-        for r in rows {
-            items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
-        }
+    for r in rows {
+        items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
     }
-
+    hydrate_product_batches(conn, &mut items)?;
     Ok(items)
 }
 
@@ -1428,6 +1614,7 @@ pub fn list_low_stock_products(conn: &Connection) -> Result<Vec<ProductDto>, Str
     for r in rows {
         items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
     }
+    hydrate_product_batches(conn, &mut items)?;
     Ok(items)
 }
 
@@ -1437,69 +1624,73 @@ pub fn list_stock_page(
     page_size: usize,
     search: &str,
     low_only: bool,
+    expiring_only: bool,
 ) -> Result<StockPageResponse, String> {
     let page_size = page_size.clamp(1, MAX_STOCK_PAGE_SIZE);
     let search_trimmed = search.trim();
     let pattern = escape_like_pattern(search_trimmed);
-    let low_clause = if low_only {
-        " AND quantity < min_qty"
-    } else {
-        ""
-    };
+    let today_iso = local_today_iso();
+    let low_flag: i64 = if low_only { 1 } else { 0 };
+    let exp_flag: i64 = if expiring_only { 1 } else { 0 };
+    let has_search: i64 = if search_trimmed.is_empty() { 0 } else { 1 };
 
-    let total_items: i64 = if search_trimmed.is_empty() {
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM products WHERE is_deleted = 0{low_clause}"
-        );
-        conn.query_row(&count_sql, [], |r| r.get(0))
-    } else {
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM products WHERE is_deleted = 0{low_clause} AND (name LIKE ?1 ESCAPE '\\' OR item_code LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\')"
-        );
-        conn.query_row(&count_sql, params![pattern], |r| r.get(0))
-    }
-    .map_err(|e| format!("นับจำนวนรายการ stock ไม่สำเร็จ: {e}"))?;
+    let total_items: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products
+             WHERE is_deleted = 0
+               AND (?1 = 0 OR quantity < min_qty)
+               AND (?2 = 0 OR EXISTS (
+                   SELECT 1 FROM product_batches b
+                   WHERE b.product_id = products.id
+                     AND b.expiry_date IS NOT NULL
+                     AND b.expiry_date <= date(?3, '+' || products.expiry_warn_days || ' days')
+               ))
+               AND (?4 = 0 OR name LIKE ?5 ESCAPE '\\' OR item_code LIKE ?5 ESCAPE '\\' OR description LIKE ?5 ESCAPE '\\')",
+            params![low_flag, exp_flag, today_iso, has_search, pattern],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("นับจำนวนรายการ stock ไม่สำเร็จ: {e}"))?;
 
     let total_items = total_items as usize;
     let total_pages = total_items.div_ceil(page_size).max(1);
     let safe_page = page.clamp(1, total_pages);
     let offset = (safe_page - 1) * page_size;
 
+    let sql = format!(
+        "SELECT {PRODUCT_SELECT_COLS} FROM products
+         WHERE is_deleted = 0
+           AND (?1 = 0 OR quantity < min_qty)
+           AND (?2 = 0 OR EXISTS (
+               SELECT 1 FROM product_batches b
+               WHERE b.product_id = products.id
+                 AND b.expiry_date IS NOT NULL
+                 AND b.expiry_date <= date(?3, '+' || products.expiry_warn_days || ' days')
+           ))
+           AND (?4 = 0 OR name LIKE ?5 ESCAPE '\\' OR item_code LIKE ?5 ESCAPE '\\' OR description LIKE ?5 ESCAPE '\\')
+         ORDER BY id ASC LIMIT ?6 OFFSET ?7"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("อ่านรายการ stock ไม่สำเร็จ: {e}"))?;
+    let rows = stmt
+        .query_map(
+            params![
+                low_flag,
+                exp_flag,
+                today_iso,
+                has_search,
+                pattern,
+                page_size as i64,
+                offset as i64
+            ],
+            map_product_row,
+        )
+        .map_err(|e| format!("อ่านรายการ stock ไม่สำเร็จ: {e}"))?;
     let mut items = Vec::new();
-    if search_trimmed.is_empty() {
-        let sql = format!(
-            "SELECT {PRODUCT_SELECT_COLS} FROM products
-             WHERE is_deleted = 0{low_clause}
-             ORDER BY id ASC LIMIT ?1 OFFSET ?2"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| format!("อ่านรายการ stock ไม่สำเร็จ: {e}"))?;
-        let rows = stmt
-            .query_map(params![page_size as i64, offset as i64], map_product_row)
-            .map_err(|e| format!("อ่านรายการ stock ไม่สำเร็จ: {e}"))?;
-        for r in rows {
-            items.push(r.map_err(|e| format!("แปลงข้อมูล stock ไม่สำเร็จ: {e}"))?);
-        }
-    } else {
-        let sql = format!(
-            "SELECT {PRODUCT_SELECT_COLS} FROM products
-             WHERE is_deleted = 0{low_clause} AND (name LIKE ?1 ESCAPE '\\' OR item_code LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\')
-             ORDER BY id ASC LIMIT ?2 OFFSET ?3"
-        );
-        let mut stmt = conn
-            .prepare(&sql)
-            .map_err(|e| format!("อ่านรายการ stock ไม่สำเร็จ: {e}"))?;
-        let rows = stmt
-            .query_map(
-                params![pattern, page_size as i64, offset as i64],
-                map_product_row,
-            )
-            .map_err(|e| format!("อ่านรายการ stock ไม่สำเร็จ: {e}"))?;
-        for r in rows {
-            items.push(r.map_err(|e| format!("แปลงข้อมูล stock ไม่สำเร็จ: {e}"))?);
-        }
+    for r in rows {
+        items.push(r.map_err(|e| format!("แปลงข้อมูล stock ไม่สำเร็จ: {e}"))?);
     }
+    hydrate_product_batches(conn, &mut items)?;
 
     Ok(StockPageResponse {
         items,
@@ -1638,6 +1829,9 @@ pub fn add_product_prepared(
         min_qty,
         image_data_url: processed_blob.as_deref().map(blob_to_data_url),
         quantity: 0,
+        expiry_warn_days: EXPIRY_SOON_DAYS,
+        nearest_expiry: None,
+        batches: Vec::new(),
         created_at: time_info.timestamp.clone(),
         updated_at: time_info.timestamp.clone(),
     })
@@ -1769,6 +1963,7 @@ pub fn edit_product_prepared(
         MAX_LOG_ROWS,
     )?;
 
+    let batches = load_product_batches(&tx, product_id)?;
     tx.commit()
         .map_err(|e| format!("บันทึกข้อมูลไม่สำเร็จ: {e}"))?;
 
@@ -1780,6 +1975,8 @@ pub fn edit_product_prepared(
     if let Some(ref blob) = new_blob {
         existing.image_data_url = Some(blob_to_data_url(blob));
     }
+    existing.nearest_expiry = batches.first().and_then(|b| b.expiry_date.clone());
+    existing.batches = batches;
     existing.updated_at = time_info.timestamp.clone();
     Ok(existing)
 }
@@ -1840,6 +2037,9 @@ pub fn delete_product(
         ));
     }
 
+    tx.execute("DELETE FROM product_batches WHERE product_id = ?1", params![product_id])
+        .map_err(|e| format!("ล้างล็อตสินค้าไม่สำเร็จ: {e}"))?;
+
     tx.execute(
         "UPDATE products SET is_deleted = 1, updated_at = ?1 WHERE id = ?2",
         params![time_info.timestamp, product_id],
@@ -1870,6 +2070,8 @@ pub fn stock_in(
     product_id: i64,
     amount: i64,
     note: &str,
+    expiry_date: Option<&str>,
+    expiry_warn_days: Option<i64>,
     time_info: &TimeResult,
 ) -> Result<StockActionResult, String> {
     if amount <= 0 {
@@ -1879,6 +2081,18 @@ pub fn stock_in(
         return Err("จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string());
     }
     let note = note.trim();
+    let normalized_expiry = normalize_and_validate_expiry_date(expiry_date)?;
+    let validated_warn_days = match (normalized_expiry.is_some(), expiry_warn_days) {
+        (true, Some(days)) => {
+            if !(1..=MAX_EXPIRY_WARN_DAYS).contains(&days) {
+                return Err(format!(
+                    "จำนวนวันเตือนล่วงหน้าต้องอยู่ระหว่าง 1 ถึง {MAX_EXPIRY_WARN_DAYS} วัน"
+                ));
+            }
+            Some(days)
+        }
+        _ => None,
+    };
 
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1901,17 +2115,63 @@ pub fn stock_in(
         return Err("จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string());
     }
 
+    // Merge into existing batch with exact same expiry_date (or NULL), or insert new batch
+    let existing_batch: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT id, quantity FROM product_batches WHERE product_id = ?1 AND expiry_date IS ?2",
+            params![product_id, normalized_expiry],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("ค้นหาล็อตสินค้าไม่สำเร็จ: {e}"))?;
+
+    if let Some((batch_id, batch_qty)) = existing_batch {
+        let next_batch_qty = batch_qty
+            .checked_add(amount)
+            .ok_or_else(|| "จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string())?;
+        if next_batch_qty > MAX_PRODUCT_QUANTITY {
+            return Err("จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string());
+        }
+        tx.execute(
+            "UPDATE product_batches SET quantity = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next_batch_qty, time_info.timestamp, batch_id],
+        )
+        .map_err(|e| format!("อัปเดตล็อตสินค้าไม่สำเร็จ: {e}"))?;
+    } else {
+        tx.execute(
+            "INSERT INTO product_batches (product_id, expiry_date, quantity, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                product_id,
+                normalized_expiry,
+                amount,
+                time_info.timestamp,
+                time_info.timestamp
+            ],
+        )
+        .map_err(|e| format!("บันทึกล็อตสินค้าใหม่ไม่สำเร็จ: {e}"))?;
+    }
+
+    let next_warn_days = validated_warn_days.unwrap_or(product.expiry_warn_days);
     tx.execute(
-        "UPDATE products SET quantity = ?1, updated_at = ?2 WHERE id = ?3",
-        params![new_qty, time_info.timestamp, product_id],
+        "UPDATE products
+         SET quantity = COALESCE((SELECT SUM(quantity) FROM product_batches WHERE product_id = ?1), 0),
+             expiry_warn_days = ?2,
+             updated_at = ?3
+         WHERE id = ?1",
+        params![product_id, next_warn_days, time_info.timestamp],
     )
     .map_err(|e| format!("อัปเดตยอดคงเหลือไม่สำเร็จ: {e}"))?;
 
-    let detail = if note.is_empty() {
-        format!("คงเหลือ {prev_qty} → {new_qty} {}", product.unit)
-    } else {
-        format!("{note} • คงเหลือ {prev_qty} → {new_qty} {}", product.unit)
-    };
+    let mut detail_parts = Vec::new();
+    if !note.is_empty() {
+        detail_parts.push(note.to_string());
+    }
+    if let Some(ref exp) = normalized_expiry {
+        detail_parts.push(format!("หมดอายุ {}", format_expiry_dmy(exp)));
+    }
+    detail_parts.push(format!("คงเหลือ {prev_qty} → {new_qty} {}", product.unit));
+    let detail = detail_parts.join(" • ");
 
     insert_log_tx(
         &tx,
@@ -1925,10 +2185,14 @@ pub fn stock_in(
         MAX_LOG_ROWS,
     )?;
 
+    let batches = load_product_batches(&tx, product_id)?;
     tx.commit()
         .map_err(|e| format!("บันทึกข้อมูลไม่สำเร็จ: {e}"))?;
 
     product.quantity = new_qty;
+    product.expiry_warn_days = next_warn_days;
+    product.nearest_expiry = batches.first().and_then(|b| b.expiry_date.clone());
+    product.batches = batches;
     product.updated_at = time_info.timestamp.clone();
 
     Ok(StockActionResult {
@@ -1971,18 +2235,65 @@ pub fn stock_out(
         ));
     }
 
+    // Deduct strictly in FEFO order: earliest expiry_date ASC first, NULL expiry last
+    let current_batches = load_product_batches(&tx, product_id)?;
+    let mut remaining = amount;
+    let mut deducted_slices: Vec<(Option<String>, i64)> = Vec::new();
+    let mut had_dated = false;
+
+    for b in current_batches {
+        if remaining <= 0 {
+            break;
+        }
+        let take = remaining.min(b.quantity);
+        if b.expiry_date.is_some() {
+            had_dated = true;
+        }
+        deducted_slices.push((b.expiry_date.clone(), take));
+        let left = b.quantity - take;
+        if left == 0 {
+            tx.execute("DELETE FROM product_batches WHERE id = ?1", params![b.id])
+                .map_err(|e| format!("ลบล็อตสินค้าที่หมดไม่สำเร็จ: {e}"))?;
+        } else {
+            tx.execute(
+                "UPDATE product_batches SET quantity = ?1, updated_at = ?2 WHERE id = ?3",
+                params![left, time_info.timestamp, b.id],
+            )
+            .map_err(|e| format!("อัปเดตล็อตสินค้าไม่สำเร็จ: {e}"))?;
+        }
+        remaining -= take;
+    }
+
+    if remaining != 0 {
+        return Err("ยอดรวมล็อตสินค้าไม่เพียงพอหรือไม่สอดคล้องกับยอดคงเหลือ".to_string());
+    }
+
     let new_qty = prev_qty - amount;
     tx.execute(
-        "UPDATE products SET quantity = ?1, updated_at = ?2 WHERE id = ?3",
-        params![new_qty, time_info.timestamp, product_id],
+        "UPDATE products
+         SET quantity = COALESCE((SELECT SUM(quantity) FROM product_batches WHERE product_id = ?1), 0),
+             updated_at = ?2
+         WHERE id = ?1",
+        params![product_id, time_info.timestamp],
     )
     .map_err(|e| format!("อัปเดตยอดคงเหลือไม่สำเร็จ: {e}"))?;
 
-    let detail = if note.is_empty() {
-        format!("คงเหลือ {prev_qty} → {new_qty} {}", product.unit)
-    } else {
-        format!("{note} • คงเหลือ {prev_qty} → {new_qty} {}", product.unit)
-    };
+    let mut detail_parts = Vec::new();
+    if !note.is_empty() {
+        detail_parts.push(note.to_string());
+    }
+    if had_dated {
+        let slice_text: Vec<String> = deducted_slices
+            .iter()
+            .map(|(exp, qty)| match exp {
+                Some(d) => format!("{} (-{qty})", format_expiry_dmy(d)),
+                None => format!("ไม่ระบุวันหมดอายุ (-{qty})"),
+            })
+            .collect();
+        detail_parts.push(format!("ตัดล็อต {}", slice_text.join(", ")));
+    }
+    detail_parts.push(format!("คงเหลือ {prev_qty} → {new_qty} {}", product.unit));
+    let detail = detail_parts.join(" • ");
 
     insert_log_tx(
         &tx,
@@ -1996,10 +2307,13 @@ pub fn stock_out(
         MAX_LOG_ROWS,
     )?;
 
+    let batches = load_product_batches(&tx, product_id)?;
     tx.commit()
         .map_err(|e| format!("บันทึกข้อมูลไม่สำเร็จ: {e}"))?;
 
     product.quantity = new_qty;
+    product.nearest_expiry = batches.first().and_then(|b| b.expiry_date.clone());
+    product.batches = batches;
     product.updated_at = time_info.timestamp.clone();
 
     Ok(StockActionResult {
@@ -2162,32 +2476,67 @@ pub fn build_backup_snapshot(
     }
     drop(user_stmt);
 
+    let mut batch_stmt = conn
+        .prepare(
+            "SELECT product_id, expiry_date, quantity
+             FROM product_batches
+             WHERE quantity > 0
+             ORDER BY CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END ASC, expiry_date ASC, id ASC",
+        )
+        .map_err(|e| format!("เตรียมคำสั่งอ่านล็อตสินค้าไม่สำเร็จ: {e}"))?;
+    let batch_rows = batch_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                BackupBatchRecord {
+                    expiry_date: r.get(1)?,
+                    quantity: r.get(2)?,
+                },
+            ))
+        })
+        .map_err(|e| format!("อ่านล็อตสินค้าไม่สำเร็จ: {e}"))?;
+    let mut batches_by_prod: HashMap<i64, Vec<BackupBatchRecord>> = HashMap::new();
+    for b in batch_rows {
+        let (pid, rec) = b.map_err(|e| format!("แปลงล็อตสินค้าไม่สำเร็จ: {e}"))?;
+        batches_by_prod.entry(pid).or_default().push(rec);
+    }
+    drop(batch_stmt);
+
     let mut prod_stmt = conn
         .prepare(
-            "SELECT item_code, name, description, unit, min_qty, image_blob, quantity, is_deleted, created_at, updated_at
+            "SELECT id, item_code, name, description, unit, min_qty, image_blob, quantity, is_deleted, expiry_warn_days, created_at, updated_at
              FROM products ORDER BY id ASC",
         )
         .map_err(|e| format!("เตรียมคำสั่งอ่านสินค้าไม่สำเร็จ: {e}"))?;
     let prod_rows = prod_stmt
         .query_map([], |r| {
-            let img: Option<Vec<u8>> = r.get(5)?;
-            Ok(BackupProductRecord {
-                item_code: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                unit: r.get(3)?,
-                min_qty: r.get(4)?,
-                image_data_url: img.as_deref().map(blob_to_data_url),
-                quantity: r.get(6)?,
-                is_deleted: r.get::<_, i64>(7)? != 0,
-                created_at: r.get(8)?,
-                updated_at: r.get(9)?,
-            })
+            let pid: i64 = r.get(0)?;
+            let img: Option<Vec<u8>> = r.get(6)?;
+            let warn_days: i64 = r.get(9)?;
+            Ok((
+                pid,
+                BackupProductRecord {
+                    item_code: r.get(1)?,
+                    name: r.get(2)?,
+                    description: r.get(3)?,
+                    unit: r.get(4)?,
+                    min_qty: r.get(5)?,
+                    image_data_url: img.as_deref().map(blob_to_data_url),
+                    quantity: r.get(7)?,
+                    is_deleted: r.get::<_, i64>(8)? != 0,
+                    expiry_warn_days: warn_days.clamp(1, MAX_EXPIRY_WARN_DAYS),
+                    batches: Vec::new(),
+                    created_at: r.get(10)?,
+                    updated_at: r.get(11)?,
+                },
+            ))
         })
         .map_err(|e| format!("อ่านข้อมูลสินค้าไม่สำเร็จ: {e}"))?;
     let mut products = Vec::new();
     for p in prod_rows {
-        products.push(p.map_err(|e| format!("แปลงข้อมูลสินค้าไม่สำเร็จ: {e}"))?);
+        let (pid, mut rec) = p.map_err(|e| format!("แปลงข้อมูลสินค้าไม่สำเร็จ: {e}"))?;
+        rec.batches = batches_by_prod.remove(&pid).unwrap_or_default();
+        products.push(rec);
     }
     drop(prod_stmt);
 
@@ -2219,7 +2568,7 @@ pub fn build_backup_snapshot(
 
     Ok(BackupSnapshot {
         app: "StockFlow".to_string(),
-        version: 2,
+        version: 3,
         backup_timestamp: time_info.timestamp.clone(),
         users,
         products,
@@ -2264,6 +2613,8 @@ pub struct PreparedBackupProduct {
     pub image_blob: Option<Vec<u8>>,
     pub quantity: i64,
     pub is_deleted: bool,
+    pub expiry_warn_days: i64,
+    pub batches: Vec<BackupBatchRecord>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -2288,7 +2639,7 @@ pub fn prepare_backup_json_restore(raw_json: &str) -> Result<PreparedBackupResto
     if snapshot.app != "StockFlow" && snapshot.app != "StockFlow TH" {
         return Err("ข้อมูลสำรองนี้ไม่ใช่ไฟล์ของ StockFlow".to_string());
     }
-    if snapshot.version == 0 || snapshot.version > 2 {
+    if snapshot.version == 0 || snapshot.version > 3 {
         return Err(format!(
             "ไม่รองรับเวอร์ชันไฟล์สำรอง JSON (v{})",
             snapshot.version
@@ -2396,6 +2747,52 @@ pub fn prepare_backup_json_restore(raw_json: &str) -> Result<PreparedBackupResto
             _ => None,
         };
 
+        let mut prepared_batches: Vec<BackupBatchRecord> = Vec::new();
+        if p.is_deleted {
+            if !p.batches.is_empty() {
+                return Err(format!(
+                    "พบข้อมูลล็อตสินค้าในรายการที่ถูกลบไปแล้ว: \"{name}\""
+                ));
+            }
+        } else if p.batches.is_empty() {
+            if p.quantity > 0 {
+                // Legacy v1/v2 backup (or undated item): synthesize a single undated batch
+                prepared_batches.push(BackupBatchRecord {
+                    expiry_date: None,
+                    quantity: p.quantity,
+                });
+            }
+        } else {
+            let mut seen_expiries: HashSet<String> = HashSet::new();
+            let mut batch_sum: i64 = 0;
+            for b in p.batches {
+                if b.quantity <= 0 || b.quantity > MAX_PRODUCT_QUANTITY {
+                    return Err(format!(
+                        "จำนวนล็อตสินค้าไม่ถูกต้องสำหรับ \"{name}\" ({})",
+                        b.quantity
+                    ));
+                }
+                let norm_exp = normalize_and_validate_expiry_date(b.expiry_date.as_deref())?;
+                let key = norm_exp.clone().unwrap_or_default();
+                if !seen_expiries.insert(key) {
+                    return Err(format!("พบวันหมดอายุซ้ำกันในล็อตของ \"{name}\""));
+                }
+                batch_sum = batch_sum
+                    .checked_add(b.quantity)
+                    .ok_or_else(|| format!("ผลรวมล็อตสินค้าของ \"{name}\" เกินขีดจำกัด"))?;
+                prepared_batches.push(BackupBatchRecord {
+                    expiry_date: norm_exp,
+                    quantity: b.quantity,
+                });
+            }
+            if batch_sum != p.quantity {
+                return Err(format!(
+                    "ผลรวมยอดล็อตสินค้าของ \"{name}\" ({batch_sum}) ไม่ตรงกับยอดคงเหลือ ({})",
+                    p.quantity
+                ));
+            }
+        }
+
         prepared_products.push(PreparedBackupProduct {
             item_code,
             name,
@@ -2405,6 +2802,12 @@ pub fn prepare_backup_json_restore(raw_json: &str) -> Result<PreparedBackupResto
             image_blob,
             quantity: p.quantity,
             is_deleted: p.is_deleted,
+            expiry_warn_days: if p.expiry_warn_days <= 0 {
+                EXPIRY_SOON_DAYS
+            } else {
+                p.expiry_warn_days.clamp(1, MAX_EXPIRY_WARN_DAYS)
+            },
+            batches: prepared_batches,
             created_at: p.created_at,
             updated_at: p.updated_at,
         });
@@ -2447,6 +2850,8 @@ pub fn apply_prepared_backup_restore(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
+    tx.execute("DELETE FROM product_batches", [])
+        .map_err(|e| format!("ล้างข้อมูลล็อตสินค้าเดิมไม่สำเร็จ: {e}"))?;
     tx.execute("DELETE FROM users", [])
         .map_err(|e| format!("ล้างข้อมูลผู้ใช้เดิมไม่สำเร็จ: {e}"))?;
     tx.execute("DELETE FROM products", [])
@@ -2476,8 +2881,8 @@ pub fn apply_prepared_backup_restore(
 
     for p in &prepared.products {
         tx.execute(
-            "INSERT INTO products (item_code, name, description, unit, min_qty, image_blob, quantity, is_deleted, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO products (item_code, name, description, unit, min_qty, image_blob, quantity, expiry_warn_days, is_deleted, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 p.item_code,
                 p.name,
@@ -2486,12 +2891,22 @@ pub fn apply_prepared_backup_restore(
                 p.min_qty,
                 p.image_blob,
                 p.quantity,
+                p.expiry_warn_days,
                 if p.is_deleted { 1 } else { 0 },
                 p.created_at,
                 p.updated_at
             ],
         )
         .map_err(|e| format!("กู้คืนของใช้ {} ไม่สำเร็จ: {e}", p.name))?;
+        let new_pid = tx.last_insert_rowid();
+        for b in &p.batches {
+            tx.execute(
+                "INSERT INTO product_batches (product_id, expiry_date, quantity, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![new_pid, b.expiry_date, b.quantity, p.created_at, p.updated_at],
+            )
+            .map_err(|e| format!("กู้คืนล็อตสินค้าของ {} ไม่สำเร็จ: {e}", p.name))?;
+        }
     }
 
     for l in &prepared.logs {
@@ -2700,7 +3115,7 @@ mod tests {
         assert_eq!(p.unit, "ด้าม");
         assert_eq!(p.min_qty, 10);
 
-        stock_in(&mut conn, &admin.username, p.id, 6, "ใบส่งของ 01", &t).unwrap();
+        stock_in(&mut conn, &admin.username, p.id, 6, "ใบส่งของ 01", None, None, &t).unwrap();
         assert_eq!(list_low_stock_products(&conn).unwrap().len(), 1);
 
         let edited = edit_product(
@@ -2735,6 +3150,8 @@ mod tests {
             p.id,
             MAX_PRODUCT_QUANTITY,
             "",
+            None,
+            None,
             &t
         )
         .is_err());
@@ -2990,35 +3407,35 @@ mod tests {
         )
         .unwrap();
 
-        stock_in(&mut conn, &admin.username, p1.id, 15, "", &t).unwrap(); // not low (>=10)
-        stock_in(&mut conn, &admin.username, p2.id, 2, "", &t).unwrap(); // low (<5)
-        stock_in(&mut conn, &admin.username, p3.id, 1, "", &t).unwrap(); // low (<5)
+        stock_in(&mut conn, &admin.username, p1.id, 15, "", None, None, &t).unwrap(); // not low (>=10)
+        stock_in(&mut conn, &admin.username, p2.id, 2, "", None, None, &t).unwrap(); // low (<5)
+        stock_in(&mut conn, &admin.username, p3.id, 1, "", None, None, &t).unwrap(); // low (<5)
 
         // Pagination
-        let page1 = list_stock_page(&conn, 1, 2, "", false).unwrap();
+        let page1 = list_stock_page(&conn, 1, 2, "", false, false).unwrap();
         assert_eq!(page1.total_items, 3);
         assert_eq!(page1.total_pages, 2);
         assert_eq!(page1.items.len(), 2);
 
-        let page2 = list_stock_page(&conn, 2, 2, "", false).unwrap();
+        let page2 = list_stock_page(&conn, 2, 2, "", false, false).unwrap();
         assert_eq!(page2.items.len(), 1);
         assert_eq!(page2.items[0].item_code, "A-03");
 
         // Low-only filter
-        let low = list_stock_page(&conn, 1, 10, "", true).unwrap();
+        let low = list_stock_page(&conn, 1, 10, "", true, false).unwrap();
         assert_eq!(low.total_items, 2);
 
         // Literal `%` and `_` LIKE escaping
-        let pct_search = list_stock_page(&conn, 1, 10, "100%", false).unwrap();
+        let pct_search = list_stock_page(&conn, 1, 10, "100%", false, false).unwrap();
         assert_eq!(pct_search.total_items, 1);
         assert_eq!(pct_search.items[0].item_code, "A-01");
 
-        let underscore_search = list_stock_page(&conn, 1, 10, "A_4", false).unwrap();
+        let underscore_search = list_stock_page(&conn, 1, 10, "A_4", false, false).unwrap();
         assert_eq!(underscore_search.total_items, 1);
         assert_eq!(underscore_search.items[0].item_code, "A-03");
 
         // Lightweight export query matches filters without image_data_url
-        let exported = list_products_for_export(&conn, "", true).unwrap();
+        let exported = list_products_for_export(&conn, "", true, false).unwrap();
         assert_eq!(exported.len(), 2);
         assert!(exported.iter().all(|p| p.image_data_url.is_none()));
     }
@@ -3098,5 +3515,161 @@ mod tests {
         assert_eq!(res.total_count, 5);
         assert_eq!(res.logs[0].target_name, "Item 10");
         assert_eq!(res.logs[4].target_name, "Item 6");
+    }
+
+    #[test]
+    fn fefo_stock_in_merges_same_date_and_stock_out_deducts_earliest_first() {
+        let mut conn = test_conn();
+        let t = local_time_result();
+        let admin = setup_initial_admin(&mut conn, "admin", "secret123", &t).unwrap();
+        let p = add_product(
+            &mut conn,
+            &admin.username,
+            "MED-01",
+            "แอลกอฮอล์ 70%",
+            "",
+            "ขวด",
+            5,
+            None,
+            &t,
+        )
+        .unwrap();
+
+        // Reject invalid non-zero-padded expiry date
+        assert!(stock_in(&mut conn, &admin.username, p.id, 5, "", Some("2027-1-5"), None, &t).is_err());
+
+        // Receive 30-day batch (10 + 5 merged to 15), 60-day batch (20), and undated batch (8)
+        stock_in(&mut conn, &admin.username, p.id, 10, "ล็อตรอบ 1", Some("2027-01-04"), Some(45), &t).unwrap();
+        stock_in(&mut conn, &admin.username, p.id, 5, "เติมเพิ่ม", Some("2027-01-04"), None, &t).unwrap();
+        stock_in(&mut conn, &admin.username, p.id, 20, "ล็อตรอบ 2", Some("2027-02-03"), Some(60), &t).unwrap();
+        let after_in = stock_in(&mut conn, &admin.username, p.id, 8, "ไม่ระบุวัน", None, None, &t).unwrap();
+        assert_eq!(after_in.product.quantity, 43);
+        assert_eq!(after_in.product.expiry_warn_days, 60);
+        assert_eq!(after_in.product.batches.len(), 3);
+        assert_eq!(after_in.product.batches[0].expiry_date.as_deref(), Some("2027-01-04"));
+        assert_eq!(after_in.product.batches[0].quantity, 15);
+        assert_eq!(after_in.product.batches[1].expiry_date.as_deref(), Some("2027-02-03"));
+        assert_eq!(after_in.product.batches[1].quantity, 20);
+        assert_eq!(after_in.product.batches[2].expiry_date, None);
+        assert_eq!(after_in.product.batches[2].quantity, 8);
+        assert_eq!(after_in.product.nearest_expiry.as_deref(), Some("2027-01-04"));
+
+        // Stock out 17: consumes all 15 from 2027-01-04 + 2 from 2027-02-03
+        let out1 = stock_out(&mut conn, &admin.username, p.id, 17, "จ่ายห้องแล็บ", &t).unwrap();
+        assert_eq!(out1.product.quantity, 26);
+        assert_eq!(out1.product.batches.len(), 2);
+        assert_eq!(out1.product.batches[0].expiry_date.as_deref(), Some("2027-02-03"));
+        assert_eq!(out1.product.batches[0].quantity, 18);
+        assert_eq!(out1.product.nearest_expiry.as_deref(), Some("2027-02-03"));
+
+        // Stock out 20: consumes 18 from 2027-02-03 + 2 from undated batch
+        let out2 = stock_out(&mut conn, &admin.username, p.id, 20, "เบิกใช้งาน", &t).unwrap();
+        assert_eq!(out2.product.quantity, 6);
+        assert_eq!(out2.product.batches.len(), 1);
+        assert_eq!(out2.product.batches[0].expiry_date, None);
+        assert_eq!(out2.product.batches[0].quantity, 6);
+        assert_eq!(out2.product.nearest_expiry, None);
+
+        // Verify mixed dated+undated breakdown in log detail
+        let logs = list_logs(&conn, "", "STOCK_OUT", "", "", 10).unwrap();
+        assert!(logs.logs[0].detail.contains("03/02/2027 (-18)"));
+        assert!(logs.logs[0].detail.contains("ไม่ระบุวันหมดอายุ (-2)"));
+    }
+
+    #[test]
+    fn list_stock_page_and_export_filter_by_expiring_only_using_local_date() {
+        use chrono::Duration as ChronoDuration;
+        let mut conn = test_conn();
+        let t = local_time_result();
+        let admin = setup_initial_admin(&mut conn, "admin", "secret123", &t).unwrap();
+        let today = Local::now().date_naive();
+        let expired_str = (today - ChronoDuration::days(2)).format("%Y-%m-%d").to_string();
+        let soon_str = (today + ChronoDuration::days(15)).format("%Y-%m-%d").to_string();
+        let far_str = (today + ChronoDuration::days(90)).format("%Y-%m-%d").to_string();
+
+        let p_exp = add_product(&mut conn, &admin.username, "E-01", "ยาหมดอายุ", "", "ขวด", 5, None, &t).unwrap();
+        let p_soon = add_product(&mut conn, &admin.username, "E-02", "ยาใกล้หมดอายุ", "", "ขวด", 5, None, &t).unwrap();
+        let p_far = add_product(&mut conn, &admin.username, "E-03", "ยายังไม่หมดอายุ", "", "ขวด", 5, None, &t).unwrap();
+        let p_none = add_product(&mut conn, &admin.username, "E-04", "กระดาษ A4", "", "รีม", 5, None, &t).unwrap();
+
+        stock_in(&mut conn, &admin.username, p_exp.id, 10, "", Some(&expired_str), Some(30), &t).unwrap();
+        stock_in(&mut conn, &admin.username, p_soon.id, 2, "", Some(&soon_str), Some(30), &t).unwrap(); // also low (<5)
+        stock_in(&mut conn, &admin.username, p_far.id, 10, "", Some(&far_str), Some(30), &t).unwrap();
+        stock_in(&mut conn, &admin.username, p_none.id, 10, "", None, None, &t).unwrap();
+
+        let exp_page = list_stock_page(&conn, 1, 10, "", false, true).unwrap();
+        assert_eq!(exp_page.total_items, 2);
+
+        // Raising p_far's expiry_warn_days to 120 includes it in expiring_only
+        stock_in(&mut conn, &admin.username, p_far.id, 1, "", Some(&far_str), Some(120), &t).unwrap();
+        let exp_page_after = list_stock_page(&conn, 1, 10, "", false, true).unwrap();
+        assert_eq!(exp_page_after.total_items, 3);
+
+        // Combined low_only AND expiring_only
+        let both = list_stock_page(&conn, 1, 10, "", true, true).unwrap();
+        assert_eq!(both.total_items, 1);
+        assert_eq!(both.items[0].item_code, "E-02");
+
+        let exported = list_products_for_export(&conn, "", false, true).unwrap();
+        assert_eq!(exported.len(), 3);
+        assert_eq!(exported[0].nearest_expiry.as_deref(), Some(expired_str.as_str()));
+    }
+
+    #[test]
+    fn backup_json_v3_and_legacy_v2_restore_roundtrip_and_db_drift_rejection() {
+        let mut conn = test_conn();
+        let t = local_time_result();
+        let admin = setup_initial_admin(&mut conn, "admin", "secret123", &t).unwrap();
+        let p = add_product(&mut conn, &admin.username, "CHEM-01", "น้ำยาฆ่าเชื้อ", "", "แกลลอน", 3, None, &t).unwrap();
+        stock_in(&mut conn, &admin.username, p.id, 4, "", Some("2027-01-10"), Some(60), &t).unwrap();
+        stock_in(&mut conn, &admin.username, p.id, 6, "", Some("2027-03-20"), None, &t).unwrap();
+
+        // v3 JSON roundtrip preserves both batches and expiry_warn_days
+        let raw_v3 = export_backup_json(&mut conn, &admin.username, &t).unwrap();
+        assert!(raw_v3.contains("\"version\": 3"));
+        restore_backup_json(&mut conn, &admin.username, &raw_v3, &t).unwrap();
+        let restored = list_products(&conn).unwrap();
+        assert_eq!(restored.items[0].quantity, 10);
+        assert_eq!(restored.items[0].expiry_warn_days, 60);
+        assert_eq!(restored.items[0].batches.len(), 2);
+        assert_eq!(restored.items[0].nearest_expiry.as_deref(), Some("2027-01-10"));
+
+        // Tampered v3 JSON with mismatched batch sum must be rejected
+        let mut parsed: BackupSnapshot = serde_json::from_str(&raw_v3).unwrap();
+        parsed.products[0].batches[0].quantity = 99;
+        let tampered = serde_json::to_string(&parsed).unwrap();
+        assert!(prepare_backup_json_restore(&tampered).is_err());
+
+        // Legacy v2 JSON without batches synthesizes one undated batch
+        let mut legacy: BackupSnapshot = serde_json::from_str(&raw_v3).unwrap();
+        legacy.version = 2;
+        legacy.products[0].batches.clear();
+        let legacy_json = serde_json::to_string(&legacy).unwrap();
+        restore_backup_json(&mut conn, &admin.username, &legacy_json, &t).unwrap();
+        let after_legacy = list_products(&conn).unwrap();
+        assert_eq!(after_legacy.items[0].batches.len(), 1);
+        assert_eq!(after_legacy.items[0].batches[0].expiry_date, None);
+        assert_eq!(after_legacy.items[0].batches[0].quantity, 10);
+
+        // Drifted .db file (products.quantity != SUM(product_batches.quantity)) rejected
+        let dir = tempfile::tempdir().unwrap();
+        let bad_db_path = dir.path().join("drifted.db");
+        let bad_conn = open_and_init_db(&bad_db_path).unwrap();
+        bad_conn
+            .execute(
+                "INSERT INTO products (item_code, name, description, unit, min_qty, quantity, is_deleted, created_at, updated_at)
+                 VALUES ('BAD-1', 'Bad Item', '', 'ชิ้น', 1, 10, 0, '2026-12-05T00:00:00+07:00', '2026-12-05T00:00:00+07:00')",
+                [],
+            )
+            .unwrap();
+        let bad_pid = bad_conn.last_insert_rowid();
+        bad_conn
+            .execute(
+                "INSERT INTO product_batches (product_id, expiry_date, quantity, created_at, updated_at)
+                 VALUES (?1, '2027-01-01', 5, '2026-12-05T00:00:00+07:00', '2026-12-05T00:00:00+07:00')",
+                params![bad_pid],
+            )
+            .unwrap();
+        assert!(validate_restore_source_db(&bad_conn).is_err());
     }
 }

@@ -1,7 +1,8 @@
+use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet};
 use std::path::Path;
 
-use crate::models::{LogEntryDto, ProductDto};
+use crate::models::{LogEntryDto, ProductDto, EXPIRY_SOON_DAYS, MAX_EXPIRY_WARN_DAYS};
 
 const EXCEL_MAX_CELL_CHARS: usize = 32_767;
 const MAX_LOGS_PER_SHEET: usize = 1_000_000;
@@ -221,12 +222,68 @@ pub fn export_logs_to_xlsx(logs: &[LogEntryDto], dest_path: &Path) -> Result<(),
     Ok(())
 }
 
-pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result<(), String> {
+fn format_excel_expiry(expiry: Option<&str>, today: NaiveDate, warn_days: i64) -> String {
+    let Some(exp) = expiry else {
+        return "-".to_string();
+    };
+    let trimmed = exp.trim();
+    if trimmed.len() == 10
+        && trimmed.as_bytes().get(4) == Some(&b'-')
+        && trimmed.as_bytes().get(7) == Some(&b'-')
+    {
+        let today_iso = today.format("%Y-%m-%d").to_string();
+        let clamped_days = if warn_days <= 0 {
+            EXPIRY_SOON_DAYS
+        } else {
+            warn_days.clamp(1, MAX_EXPIRY_WARN_DAYS)
+        };
+        let soon_cutoff_iso = (today + ChronoDuration::days(clamped_days))
+            .format("%Y-%m-%d")
+            .to_string();
+        let dmy = format!("{}/{}/{}", &trimmed[8..10], &trimmed[5..7], &trimmed[0..4]);
+        let formatted = if trimmed < today_iso.as_str() {
+            format!("{dmy} (หมดอายุ)")
+        } else if trimmed <= soon_cutoff_iso.as_str() {
+            format!("{dmy} (ใกล้หมดอายุ)")
+        } else {
+            dmy
+        };
+        return sanitize_excel_text(&formatted);
+    }
+    sanitize_excel_text(trimmed)
+}
+
+fn is_batch_expiring(expiry: Option<&str>, today: NaiveDate, warn_days: i64) -> bool {
+    let Some(exp) = expiry else {
+        return false;
+    };
+    let trimmed = exp.trim();
+    if trimmed.len() != 10 {
+        return false;
+    }
+    let clamped_days = if warn_days <= 0 {
+        EXPIRY_SOON_DAYS
+    } else {
+        warn_days.clamp(1, MAX_EXPIRY_WARN_DAYS)
+    };
+    let soon_cutoff_iso = (today + ChronoDuration::days(clamped_days))
+        .format("%Y-%m-%d")
+        .to_string();
+    trimmed <= soon_cutoff_iso.as_str()
+}
+
+pub fn export_stock_to_xlsx(
+    products: &[ProductDto],
+    expiring_only: bool,
+    dest_path: &Path,
+) -> Result<usize, String> {
     let mut workbook = Workbook::new();
     let worksheet = workbook.add_worksheet();
     worksheet
         .set_name("ยอดคงเหลือคลังของใช้")
         .map_err(|e| format!("ตั้งชื่อ Sheet ไม่สำเร็จ: {e}"))?;
+
+    let today = Local::now().date_naive();
 
     let header_fmt = Format::new()
         .set_bold()
@@ -252,6 +309,7 @@ pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result
         ("คงเหลือ", 14.0),
         ("หน่วยนับ", 14.0),
         ("เกณฑ์แจ้งเตือน", 16.0),
+        ("วันหมดอายุ", 24.0),
         ("สถานะ", 18.0),
     ];
 
@@ -269,7 +327,26 @@ pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result
             .map_err(|e| format!("กำหนดความกว้างคอลัมน์ไม่สำเร็จ: {e}"))?;
     }
 
-    for (idx, item) in products.iter().enumerate() {
+    // Expand products with multiple lots into 1 row per lot
+    let mut expanded_rows: Vec<(&ProductDto, i64, Option<&str>)> = Vec::new();
+    for item in products {
+        if item.batches.is_empty() {
+            if !expiring_only {
+                expanded_rows.push((item, item.quantity, item.nearest_expiry.as_deref()));
+            }
+        } else {
+            for b in &item.batches {
+                if expiring_only
+                    && !is_batch_expiring(b.expiry_date.as_deref(), today, item.expiry_warn_days)
+                {
+                    continue;
+                }
+                expanded_rows.push((item, b.quantity, b.expiry_date.as_deref()));
+            }
+        }
+    }
+
+    for (idx, (item, lot_qty, lot_expiry)) in expanded_rows.iter().enumerate() {
         let row = (idx + 1) as u32;
         let status = if item.quantity < item.min_qty {
             format!("ใกล้หมด (< {})", item.min_qty)
@@ -281,6 +358,7 @@ pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result
         let name = sanitize_excel_text(&item.name);
         let desc = sanitize_excel_text(&item.description);
         let unit = sanitize_excel_text(&item.unit);
+        let expiry_text = format_excel_expiry(*lot_expiry, today, item.expiry_warn_days);
         let status_clean = sanitize_excel_text(&status);
 
         worksheet
@@ -296,7 +374,7 @@ pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result
             .write_string_with_format(row, 3, &desc, &text_fmt)
             .map_err(|e| format!("เขียนข้อมูล Excel ไม่สำเร็จ: {e}"))?;
         worksheet
-            .write_number_with_format(row, 4, item.quantity as f64, &num_fmt)
+            .write_number_with_format(row, 4, *lot_qty as f64, &num_fmt)
             .map_err(|e| format!("เขียนข้อมูล Excel ไม่สำเร็จ: {e}"))?;
         worksheet
             .write_string_with_format(row, 5, &unit, &center_fmt)
@@ -305,7 +383,10 @@ pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result
             .write_number_with_format(row, 6, item.min_qty as f64, &num_fmt)
             .map_err(|e| format!("เขียนข้อมูล Excel ไม่สำเร็จ: {e}"))?;
         worksheet
-            .write_string_with_format(row, 7, &status_clean, &center_fmt)
+            .write_string_with_format(row, 7, &expiry_text, &center_fmt)
+            .map_err(|e| format!("เขียนข้อมูล Excel ไม่สำเร็จ: {e}"))?;
+        worksheet
+            .write_string_with_format(row, 8, &status_clean, &center_fmt)
             .map_err(|e| format!("เขียนข้อมูล Excel ไม่สำเร็จ: {e}"))?;
     }
 
@@ -315,7 +396,7 @@ pub fn export_stock_to_xlsx(products: &[ProductDto], dest_path: &Path) -> Result
         .save(dest_path)
         .map_err(|e| format!("บันทึกไฟล์ Excel ไม่สำเร็จ: {e}"))?;
 
-    Ok(())
+    Ok(expanded_rows.len())
 }
 
 #[cfg(test)]
@@ -354,12 +435,77 @@ mod tests {
             min_qty: 5,
             image_data_url: None,
             quantity: 3,
+            expiry_warn_days: 30,
+            nearest_expiry: Some("2026-12-20".to_string()),
+            batches: vec![],
             created_at: "2026-12-05T10:00:00+07:00".to_string(),
             updated_at: "2026-12-05T10:00:00+07:00".to_string(),
         }];
-        export_stock_to_xlsx(&items, tmp.path()).expect("export stock xlsx");
+        let count = export_stock_to_xlsx(&items, false, tmp.path()).expect("export stock xlsx");
+        assert_eq!(count, 1);
         let meta = std::fs::metadata(tmp.path()).expect("metadata");
         assert!(meta.len() > 1000);
+    }
+
+    #[test]
+    fn expands_multi_lot_items_into_separate_excel_rows() {
+        use crate::models::ProductBatchDto;
+        let tmp = NamedTempFile::new().expect("temp file");
+        let items = vec![ProductDto {
+            id: 1,
+            item_code: "MED-01".to_string(),
+            name: "แอลกอฮอล์ 70%".to_string(),
+            description: "".to_string(),
+            unit: "ขวด".to_string(),
+            min_qty: 5,
+            image_data_url: None,
+            quantity: 30,
+            expiry_warn_days: 30,
+            nearest_expiry: Some("2020-01-01".to_string()),
+            batches: vec![
+                ProductBatchDto {
+                    id: 1,
+                    product_id: 1,
+                    expiry_date: Some("2020-01-01".to_string()),
+                    quantity: 10,
+                },
+                ProductBatchDto {
+                    id: 2,
+                    product_id: 1,
+                    expiry_date: Some("2035-06-01".to_string()),
+                    quantity: 20,
+                },
+            ],
+            created_at: "2026-12-05T10:00:00+07:00".to_string(),
+            updated_at: "2026-12-05T10:00:00+07:00".to_string(),
+        }];
+        let all_rows = export_stock_to_xlsx(&items, false, tmp.path()).expect("export all");
+        assert_eq!(all_rows, 2);
+
+        let exp_rows = export_stock_to_xlsx(&items, true, tmp.path()).expect("export expiring");
+        assert_eq!(exp_rows, 1);
+    }
+
+    #[test]
+    fn formats_excel_expiry_with_status_tags() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(
+            format_excel_expiry(Some("2026-12-01"), today, 30),
+            "01/12/2026 (หมดอายุ)"
+        );
+        assert_eq!(
+            format_excel_expiry(Some("2026-12-20"), today, 30),
+            "20/12/2026 (ใกล้หมดอายุ)"
+        );
+        assert_eq!(
+            format_excel_expiry(Some("2027-01-25"), today, 60),
+            "25/01/2027 (ใกล้หมดอายุ)"
+        );
+        assert_eq!(
+            format_excel_expiry(Some("2027-06-15"), today, 30),
+            "15/06/2027"
+        );
+        assert_eq!(format_excel_expiry(None, today, 30), "-");
     }
 
     #[test]

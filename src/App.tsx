@@ -6,6 +6,7 @@ import { HomeView } from "./components/HomeView";
 import { ItemsView } from "./components/ItemsView";
 import { formatLocalDisplayNow, LiveClock } from "./components/LiveClock";
 import { LogsView } from "./components/LogsView";
+import { ProductDetailModal } from "./components/ProductDetailModal";
 import { Sidebar } from "./components/Sidebar";
 import { AppBootSkeleton } from "./components/Skeletons";
 import { StockListView } from "./components/StockListView";
@@ -32,6 +33,8 @@ export function App() {
   const [bootErrorKey, setBootErrorKey] = useState<"NO_TAURI" | string | null>(null);
   const [currentView, setCurrentView] = useState<ViewId>("home");
   const [preselectedInItemId, setPreselectedInItemId] = useState<number | null>(null);
+  const [preselectedOutItemId, setPreselectedOutItemId] = useState<number | null>(null);
+  const [inspectingProduct, setInspectingProduct] = useState<ProductDto | null>(null);
   const [productsData, setProductsData] = useState<ProductsResponse>({
     items: [],
     active_count: 0,
@@ -78,6 +81,7 @@ export function App() {
 
   const navigateTo = useCallback((view: ViewId) => {
     if (view !== "in") setPreselectedInItemId(null);
+    if (view !== "out") setPreselectedOutItemId(null);
     setCurrentView(view);
     if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
       window.scrollTo(0, 0);
@@ -196,6 +200,11 @@ export function App() {
   function handleRestockFromHome(productId: number) {
     setPreselectedInItemId(productId);
     navigateTo("in");
+  }
+
+  function handleStockOutFromHome(productId: number) {
+    setPreselectedOutItemId(productId);
+    navigateTo("out");
   }
 
   if (!authStatus) {
@@ -373,15 +382,24 @@ export function App() {
         )}
 
         {/* Active View */}
-        <main className="flex-1 p-6 max-w-6xl w-full mx-auto">
+        <main
+          className={
+            currentView === "items"
+              ? "flex-1 p-6 w-full"
+              : "flex-1 p-6 max-w-6xl w-full mx-auto"
+          }
+        >
           {currentView === "home" && (
             <HomeView
               stats={stats}
+              allItems={productsData.items}
               lowStockItems={lowStockItems}
+              timeOffsetMs={timeStatus.offset_ms}
               userRole={user.role}
               lang={prefs.lang}
               onNavigate={navigateTo}
               onRestockItem={handleRestockFromHome}
+              onStockOutItem={handleStockOutFromHome}
             />
           )}
           {currentView === "items" && (
@@ -390,6 +408,7 @@ export function App() {
               activeCount={productsData.active_count}
               maxLimit={productsData.max_limit}
               lang={prefs.lang}
+              onInspectProduct={setInspectingProduct}
               onRefresh={refreshData}
               onToast={showToast}
             />
@@ -401,6 +420,7 @@ export function App() {
               preselectedProductId={preselectedInItemId}
               timeStatus={timeStatus}
               lang={prefs.lang}
+              onInspectProduct={setInspectingProduct}
               onRefresh={refreshData}
               onToast={showToast}
             />
@@ -409,9 +429,10 @@ export function App() {
             <StockMoveView
               mode="out"
               items={productsData.items}
-              preselectedProductId={null}
+              preselectedProductId={preselectedOutItemId}
               timeStatus={timeStatus}
               lang={prefs.lang}
+              onInspectProduct={setInspectingProduct}
               onRefresh={refreshData}
               onToast={showToast}
             />
@@ -423,6 +444,7 @@ export function App() {
               timeOffsetMs={timeStatus.offset_ms}
               refreshTrigger={refreshTick}
               lang={prefs.lang}
+              onInspectProduct={setInspectingProduct}
               onToast={showToast}
             />
           )}
@@ -460,6 +482,8 @@ export function App() {
                 setAuthStatus({ needs_setup: false, current_user: null });
                 setToast(null);
                 setPreselectedInItemId(null);
+                setPreselectedOutItemId(null);
+                setInspectingProduct(null);
                 setCurrentView("home");
                 setAuthNotice(
                   prefs.lang === "en"
@@ -472,6 +496,15 @@ export function App() {
           )}
         </main>
       </div>
+
+      <ProductDetailModal
+        product={inspectingProduct}
+        timeOffsetMs={timeStatus.offset_ms}
+        lang={prefs.lang}
+        onClose={() => setInspectingProduct(null)}
+        onStockIn={handleRestockFromHome}
+        onStockOut={handleStockOutFromHome}
+      />
     </div>
   );
 }

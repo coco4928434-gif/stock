@@ -83,6 +83,9 @@ const sampleItems = [
     min_qty: 15,
     image_data_url: null,
     quantity: 10,
+    expiry_warn_days: 30,
+    nearest_expiry: null,
+    batches: [{ id: 1, product_id: 1, expiry_date: null, quantity: 10 }],
     created_at: "2026-12-05T14:00:00+07:00",
     updated_at: "2026-12-05T14:00:00+07:00",
   },
@@ -364,5 +367,253 @@ describe("StockFlow UI v2", () => {
         "กู้คืนข้อมูลสำเร็จ กรุณาเข้าสู่ระบบใหม่อีกครั้งด้วยบัญชีจากฐานข้อมูลที่กู้คืน"
       )
     ).toBeInTheDocument();
+  });
+
+  it("warns and requires ConfirmModal when receiving an already-expired date on Stock In", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.stockIn.mockResolvedValue({
+      product: { ...sampleItems[0], quantity: 15, nearest_expiry: "2020-01-01" },
+      time_info: {
+        timestamp: "2026-12-05T14:35:00+07:00",
+        display_timestamp: "05/12/2026 14:35:00",
+        time_source: "NTP",
+        offset_ms: 0,
+      },
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /2\. รับของเข้า/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: "2. รับของเข้า" });
+
+    fireEvent.click(screen.getByText("กระดาษ A4"));
+    fireEvent.change(screen.getByPlaceholderText("กรอกจำนวน เช่น 20"), {
+      target: { value: "5" },
+    });
+    fireEvent.change(screen.getByLabelText("วันหมดอายุ (ไม่บังคับ)"), {
+      target: { value: "2020-01-01" },
+    });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("01/01/2020");
+
+    fireEvent.click(screen.getByRole("button", { name: /บันทึกรับของเข้าและลงประวัติ/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("ยืนยันรับของที่หมดอายุแล้ว")).toBeInTheDocument();
+    expect(mockedApi.stockIn).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "ยืนยันรับเข้า" }));
+    await waitFor(() => {
+      expect(mockedApi.stockIn).toHaveBeenCalledWith(1, 5, "", "2020-01-01", 30);
+    });
+  });
+
+  it("shows warn-days input with quick presets when expiry date is set on Stock In", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.stockIn.mockResolvedValue({
+      product: {
+        ...sampleItems[0],
+        quantity: 20,
+        expiry_warn_days: 60,
+        nearest_expiry: "2029-06-01",
+      },
+      time_info: {
+        timestamp: "2026-12-05T14:35:00+07:00",
+        display_timestamp: "05/12/2026 14:35:00",
+        time_source: "NTP",
+        offset_ms: 0,
+      },
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /2\. รับของเข้า/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: "2. รับของเข้า" });
+
+    fireEvent.click(screen.getByText("กระดาษ A4"));
+    // Warn days input stays hidden until an expiry date is entered
+    expect(screen.queryByLabelText("เตือนล่วงหน้า (วัน)")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("กรอกจำนวน เช่น 20"), {
+      target: { value: "10" },
+    });
+    fireEvent.change(screen.getByLabelText("วันหมดอายุ (ไม่บังคับ)"), {
+      target: { value: "2029-06-01" },
+    });
+
+    expect(await screen.findByLabelText("เตือนล่วงหน้า (วัน)")).toHaveValue(30);
+    fireEvent.click(screen.getByRole("button", { name: "60 วัน" }));
+    expect(screen.getByLabelText("เตือนล่วงหน้า (วัน)")).toHaveValue(60);
+
+    fireEvent.click(screen.getByRole("button", { name: /บันทึกรับของเข้าและลงประวัติ/i }));
+    await waitFor(() => {
+      expect(mockedApi.stockIn).toHaveBeenCalledWith(1, 10, "", "2029-06-01", 60);
+    });
+  });
+
+  it("shows FEFO batch breakdown with expired warning on Stock Out and Home expiry 2-col shortcut", async () => {
+    const medItems = [
+      {
+        id: 2,
+        item_code: "MED-01",
+        name: "แอลกอฮอล์ 70%",
+        description: "คลังยา",
+        unit: "ขวด",
+        min_qty: 5,
+        image_data_url: null,
+        quantity: 15,
+        expiry_warn_days: 30,
+        nearest_expiry: "2020-01-10",
+        batches: [
+          { id: 10, product_id: 2, expiry_date: "2020-01-10", quantity: 10 },
+          { id: 11, product_id: 2, expiry_date: "2029-05-20", quantity: 5 },
+        ],
+        created_at: "2026-12-05T14:00:00+07:00",
+        updated_at: "2026-12-05T14:00:00+07:00",
+      },
+    ];
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.listProducts.mockResolvedValue({
+      items: medItems,
+      active_count: 1,
+      max_limit: 1000,
+      next_item_code: "ITM-002",
+    });
+    mockedApi.listLowStockProducts.mockResolvedValue([]);
+
+    render(<App />);
+    expect(await screen.findByText("ของใช้ใกล้หมดอายุ / หมดอายุแล้ว")).toBeInTheDocument();
+    expect(await screen.findByText(/EXP 10\/01\/2020/)).toBeInTheDocument();
+
+    // 1-click "ตัดออก" shortcut navigates to Menu 3 with item preselected
+    fireEvent.click(screen.getByRole("button", { name: "ตัดออก" }));
+    await screen.findByRole("heading", { level: 1, name: "3. ตัดของ" });
+
+    fireEvent.change(screen.getByPlaceholderText("กรอกจำนวน เช่น 5"), {
+      target: { value: "12" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /ยืนยันตัดของและลงประวัติ/i }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("หมดอายุแล้ว");
+    expect(within(dialog).getByText(/10\/01\/2020.*-10 ขวด/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/20\/05\/2029.*-2 ขวด/)).toBeInTheDocument();
+  });
+
+  it("passes expiringOnly=true when toggling expiring filter in StockListView", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.listStockPage.mockResolvedValue({
+      items: sampleItems,
+      page: 1,
+      page_size: 5,
+      total_items: 1,
+      total_pages: 1,
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /4\. คลังของใช้/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: /4\. คลังของใช้/i });
+
+    fireEvent.click(screen.getByRole("button", { name: /ใกล้หมดอายุ \/ หมดอายุ/i }));
+    await waitFor(() => {
+      expect(mockedApi.listStockPage).toHaveBeenCalledWith(1, 10, "", false, true);
+    });
+
+    fireEvent.change(screen.getByLabelText(/จำนวนรายการต่อหน้า/i), {
+      target: { value: "20" },
+    });
+    await waitFor(() => {
+      expect(mockedApi.listStockPage).toHaveBeenCalledWith(1, 20, "", false, true);
+    });
+  });
+
+  it("opens 200x200 ProductDetailModal when clicking item photo in Menu 1 and navigates via Stock In shortcut", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /1\. รายการของ/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: /1\. รายการของ/i });
+
+    fireEvent.click(screen.getByRole("button", { name: /กระดาษ A4 — คลิกดูรูปใหญ่และรายละเอียด/i }));
+    const dialog = await screen.findByRole("dialog", { name: /รายละเอียดของใช้: กระดาษ A4/i });
+    expect(within(dialog).getByText("80 แกรม ชั้น A1")).toBeInTheDocument();
+    expect(within(dialog).getByText("เตือนล่วงหน้า 30 วัน")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /รับของเข้า/i }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "2. รับของเข้า" })
+    ).toBeInTheDocument();
+  });
+
+  it("expands multi-lot items into separate rows in A4 Print Report preview", async () => {
+    const multiLotItems = [
+      {
+        id: 2,
+        item_code: "MED-01",
+        name: "แอลกอฮอล์ 70%",
+        description: "คลังยา",
+        unit: "ขวด",
+        min_qty: 5,
+        image_data_url: null,
+        quantity: 30,
+        expiry_warn_days: 30,
+        nearest_expiry: "2020-01-10",
+        batches: [
+          { id: 10, product_id: 2, expiry_date: "2020-01-10", quantity: 10 },
+          { id: 11, product_id: 2, expiry_date: "2029-05-20", quantity: 20 },
+        ],
+        created_at: "2026-12-05T14:00:00+07:00",
+        updated_at: "2026-12-05T14:00:00+07:00",
+      },
+    ];
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.listProducts.mockResolvedValue({
+      items: multiLotItems,
+      active_count: 1,
+      max_limit: 1000,
+      next_item_code: "ITM-002",
+    });
+    mockedApi.listStockPage.mockResolvedValue({
+      items: multiLotItems,
+      page: 1,
+      page_size: 5,
+      total_items: 1,
+      total_pages: 1,
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /4\. คลังของใช้/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: /4\. คลังของใช้/i });
+
+    fireEvent.click(screen.getByRole("button", { name: /ส่งออก \/ พิมพ์รายงาน/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/จำนวนรายการทั้งหมด 2 แถว/)).toBeInTheDocument();
+    expect(within(dialog).getByText("10/01/2020 (หมดอายุ)")).toBeInTheDocument();
+    expect(within(dialog).getByText("20/05/2029")).toBeInTheDocument();
   });
 });
