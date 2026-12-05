@@ -389,7 +389,6 @@ export function App() {
               items={productsData.items}
               activeCount={productsData.active_count}
               maxLimit={productsData.max_limit}
-              nextItemCode={productsData.next_item_code}
               lang={prefs.lang}
               onRefresh={refreshData}
               onToast={showToast}

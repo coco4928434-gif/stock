@@ -9,7 +9,6 @@ interface ItemsViewProps {
   items: ProductDto[];
   activeCount: number;
   maxLimit: number;
-  nextItemCode: string;
   lang: Lang;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, type?: "success" | "error") => void;
@@ -19,7 +18,6 @@ export function ItemsView({
   items,
   activeCount,
   maxLimit,
-  nextItemCode,
   lang,
   onRefresh,
   onToast,
@@ -27,8 +25,6 @@ export function ItemsView({
   const t = getT(lang);
   const isEn = lang === "en";
 
-  const [itemCode, setItemCode] = useState(nextItemCode);
-  const [codeEdited, setCodeEdited] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [unitSelect, setUnitSelect] = useState("ชิ้น");
@@ -43,7 +39,6 @@ export function ItemsView({
 
   // Edit Modal state
   const [editingItem, setEditingItem] = useState<ProductDto | null>(null);
-  const [editCode, setEditCode] = useState("");
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editUnitSelect, setEditUnitSelect] = useState("ชิ้น");
@@ -60,13 +55,6 @@ export function ItemsView({
   const [deletingBusy, setDeletingBusy] = useState(false);
 
   const isAtLimit = activeCount >= maxLimit;
-
-  // Keep itemCode synced with latest running code until the user edits it
-  useEffect(() => {
-    if (!codeEdited) {
-      setItemCode(nextItemCode);
-    }
-  }, [nextItemCode, codeEdited]);
 
   // Close Edit Modal on Escape
   useEffect(() => {
@@ -154,15 +142,13 @@ export function ItemsView({
     setSubmitting(true);
     try {
       const created = await api.addProduct(
-        itemCode.trim(),
+        "",
         name.trim(),
         description.trim(),
         resolvedUnit,
         minQty,
         imageBytes
       );
-      setItemCode("");
-      setCodeEdited(false);
       setName("");
       setDescription("");
       setUnitSelect("ชิ้น");
@@ -184,7 +170,6 @@ export function ItemsView({
 
   function openEditModal(item: ProductDto) {
     setEditingItem(item);
-    setEditCode(item.item_code);
     setEditName(item.name);
     setEditDesc(item.description);
     const knownUnit = UNIT_OPTIONS.some((opt) => opt.value === item.unit);
@@ -213,7 +198,7 @@ export function ItemsView({
     try {
       const updated = await api.editProduct(
         editingItem.id,
-        editCode.trim(),
+        editingItem.item_code,
         editName.trim(),
         editDesc.trim(),
         resolvedEditUnit,
@@ -289,22 +274,6 @@ export function ItemsView({
               {activeCount.toLocaleString()} / {maxLimit.toLocaleString()}
             </span>
           </div>
-
-          <label className="flex flex-col gap-1.5">
-            <span className="font-label text-label-lg text-light-on-surface">
-              {t.itemCodeLabel}
-            </span>
-            <input
-              type="text"
-              value={itemCode}
-              onChange={(e) => {
-                setItemCode(e.target.value);
-                setCodeEdited(true);
-              }}
-              placeholder={t.itemCodePh}
-              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
-            />
-          </label>
 
           <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-lg text-light-on-surface">
@@ -588,50 +557,6 @@ export function ItemsView({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1">
-                <span className="font-label text-label-sm text-light-on-surface">
-                  {t.itemCodeLabel}
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={editCode}
-                  onChange={(e) => setEditCode(e.target.value)}
-                  className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
-                />
-              </label>
-
-              <div className="flex flex-col gap-1">
-                <label htmlFor="edit-item-unit-select" className="font-label text-label-sm text-light-on-surface">
-                  {t.itemUnitLabel}
-                </label>
-                <select
-                  id="edit-item-unit-select"
-                  value={editUnitSelect}
-                  onChange={(e) => setEditUnitSelect(e.target.value)}
-                  className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
-                >
-                  {UNIT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {isEn ? opt.labelEn : opt.labelTh}
-                    </option>
-                  ))}
-                  <option value="__custom__">{t.itemUnitCustomOpt}</option>
-                </select>
-                {editUnitSelect === "__custom__" && (
-                  <input
-                    type="text"
-                    required
-                    value={editCustomUnit}
-                    onChange={(e) => setEditCustomUnit(e.target.value)}
-                    placeholder={t.itemUnitPh}
-                    className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
-                  />
-                )}
-              </div>
-            </div>
-
             <label className="flex flex-col gap-1">
               <span className="font-label text-label-sm text-light-on-surface">
                 {t.itemNameLabel}
@@ -644,6 +569,35 @@ export function ItemsView({
                 className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
               />
             </label>
+
+            <div className="flex flex-col gap-1">
+              <label htmlFor="edit-item-unit-select" className="font-label text-label-sm text-light-on-surface">
+                {t.itemUnitLabel}
+              </label>
+              <select
+                id="edit-item-unit-select"
+                value={editUnitSelect}
+                onChange={(e) => setEditUnitSelect(e.target.value)}
+                className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+              >
+                {UNIT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {isEn ? opt.labelEn : opt.labelTh}
+                  </option>
+                ))}
+                <option value="__custom__">{t.itemUnitCustomOpt}</option>
+              </select>
+              {editUnitSelect === "__custom__" && (
+                <input
+                  type="text"
+                  required
+                  value={editCustomUnit}
+                  onChange={(e) => setEditCustomUnit(e.target.value)}
+                  placeholder={t.itemUnitPh}
+                  className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                />
+              )}
+            </div>
 
             <label className="flex flex-col gap-1">
               <span className="font-label text-label-sm text-light-on-surface">
