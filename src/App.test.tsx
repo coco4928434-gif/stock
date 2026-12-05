@@ -41,7 +41,9 @@ vi.mock("./api", async () => {
       backupDatabase: vi.fn(),
       restoreDatabaseFile: vi.fn(),
       exportBackupJson: vi.fn(),
+      exportBackupJsonFile: vi.fn(),
       restoreBackupJson: vi.fn(),
+      restoreBackupJsonFile: vi.fn(),
       openDbFolder: vi.fn(),
     },
   };

@@ -111,7 +111,11 @@ export const api = {
   restoreDatabaseFile: (srcPath: string) =>
     invoke<void>("restore_database_file", { srcPath }),
   exportBackupJson: () => invoke<string>("export_backup_json"),
+  exportBackupJsonFile: (destPath: string) =>
+    invoke<void>("export_backup_json_file", { destPath }),
   restoreBackupJson: (rawJson: string) =>
     invoke<[number, number]>("restore_backup_json", { rawJson }),
+  restoreBackupJsonFile: (srcPath: string) =>
+    invoke<[number, number]>("restore_backup_json_file", { srcPath }),
   openDbFolder: () => invoke<void>("open_db_folder"),
 };

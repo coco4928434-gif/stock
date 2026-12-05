@@ -394,12 +394,38 @@ pub fn export_backup_json(state: State<'_, AppState>) -> Result<String, String> 
 }
 
 #[tauri::command]
+pub fn export_backup_json_file(
+    state: State<'_, AppState>,
+    dest_path: String,
+) -> Result<(), String> {
+    let admin = require_admin(&state)?;
+    let time_info = ntp::fetch_time_or_local();
+    let mut conn = state.db.lock().map_err(|_| "Database lock error".to_string())?;
+    let json = db::export_backup_json(&mut conn, &admin.username, &time_info)?;
+    std::fs::write(std::path::Path::new(&dest_path), json)
+        .map_err(|e| format!("บันทึกไฟล์สำรอง .json ไม่สำเร็จ: {e}"))
+}
+
+#[tauri::command]
 pub fn restore_backup_json(
     state: State<'_, AppState>,
     raw_json: String,
 ) -> Result<(usize, usize), String> {
     let admin = require_admin(&state)?;
     let time_info = ntp::fetch_time_or_local();
+    let mut conn = state.db.lock().map_err(|_| "Database lock error".to_string())?;
+    db::restore_backup_json(&mut conn, &admin.username, &raw_json, &time_info)
+}
+
+#[tauri::command]
+pub fn restore_backup_json_file(
+    state: State<'_, AppState>,
+    src_path: String,
+) -> Result<(usize, usize), String> {
+    let admin = require_admin(&state)?;
+    let time_info = ntp::fetch_time_or_local();
+    let raw_json = std::fs::read_to_string(std::path::Path::new(&src_path))
+        .map_err(|e| format!("อ่านไฟล์สำรอง .json ไม่สำเร็จ: {e}"))?;
     let mut conn = state.db.lock().map_err(|_| "Database lock error".to_string())?;
     db::restore_backup_json(&mut conn, &admin.username, &raw_json, &time_info)
 }

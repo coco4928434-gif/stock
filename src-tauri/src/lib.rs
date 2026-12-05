@@ -52,7 +52,9 @@ pub fn run() {
             commands::backup_database,
             commands::restore_database_file,
             commands::export_backup_json,
+            commands::export_backup_json_file,
             commands::restore_backup_json,
+            commands::restore_backup_json_file,
             commands::open_db_folder,
         ])
         .build(tauri::generate_context!())
