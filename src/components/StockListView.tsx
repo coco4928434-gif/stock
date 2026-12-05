@@ -88,24 +88,6 @@ export function StockListView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-body-sm text-light-on-surface-variant">
-              <span>{isEn ? "Show" : "แสดง"}</span>
-              <select
-                aria-label={isEn ? "Items per page" : "จำนวนรายการต่อหน้า"}
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(1);
-                }}
-                className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1.5 font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
-              >
-                {PAGE_SIZE_OPTIONS.map((size) => (
-                  <option key={size} value={size}>
-                    {size} {isEn ? "/ page" : "รายการ/หน้า"}
-                  </option>
-                ))}
-              </select>
-            </label>
             <button
               type="button"
               disabled={data.page <= 1 || loading}
@@ -135,6 +117,25 @@ export function StockListView({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-1.5 text-body-sm text-light-on-surface-variant shrink-0">
+            <span>{isEn ? "Show" : "แสดง"}</span>
+            <select
+              aria-label={isEn ? "Items per page" : "จำนวนรายการต่อหน้า"}
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setPage(1);
+              }}
+              className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-2 font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>
+                  {size} {isEn ? "/ page" : "รายการ/หน้า"}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <div className="relative flex-1 min-w-64 max-w-md">
             <span
               className="material-symbols-outlined text-light-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"

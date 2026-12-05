@@ -466,6 +466,24 @@ export function ItemsView({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              <label className="inline-flex items-center gap-1.5 text-body-sm text-light-on-surface-variant shrink-0">
+                <span>{isEn ? "Show" : "แสดง"}</span>
+                <select
+                  aria-label={isEn ? "Items per page" : "จำนวนรายการต่อหน้า"}
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="rounded-lg border border-light-outline-variant bg-light-surface-container-low px-2.5 py-1.5 font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size} {isEn ? "/ page" : "รายการ/หน้า"}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <div className="relative flex-1 sm:w-64">
                 <span
                   className="material-symbols-outlined text-headline-sm text-light-outline absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -612,24 +630,6 @@ export function ItemsView({
 
           <div className="px-5 py-3.5 border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-1.5 text-body-sm text-light-on-surface-variant">
-                <span>{isEn ? "Show" : "แสดง"}</span>
-                <select
-                  aria-label={isEn ? "Items per page" : "จำนวนรายการต่อหน้า"}
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setPage(1);
-                  }}
-                  className="rounded-lg border border-light-outline-variant bg-light-surface-container-lowest px-2.5 py-1.5 font-mono text-mono-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
-                >
-                  {PAGE_SIZE_OPTIONS.map((size) => (
-                    <option key={size} value={size}>
-                      {size} {isEn ? "/ page" : "รายการ/หน้า"}
-                    </option>
-                  ))}
-                </select>
-              </label>
               {filteredItems.length > 0 && (
                 <span className="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">
                   {isEn
