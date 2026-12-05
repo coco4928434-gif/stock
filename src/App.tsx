@@ -31,6 +31,7 @@ function formatLocalDisplayNow(offsetMs: number): string {
 export function App() {
   const [prefs, setPrefs] = useState<AppPrefs>(() => loadPrefs());
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
   const [currentView, setCurrentView] = useState<ViewId>("home");
   const [preselectedInItemId, setPreselectedInItemId] = useState<number | null>(null);
   const [productsData, setProductsData] = useState<ProductsResponse>({
@@ -97,12 +98,32 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => {
+  const loadAuthStatus = useCallback(() => {
+    setBootError(null);
+    const isTauriEnv =
+      typeof window !== "undefined" &&
+      ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
+    if (!isTauriEnv && import.meta.env.MODE !== "test") {
+      setBootError(
+        prefs.lang === "en"
+          ? "Tauri desktop runtime not detected. Please run with `npm.cmd run tauri dev` or open `stockflow-th.exe` instead of a web browser."
+          : "ไม่พบระบบ Tauri Desktop (คุณอาจเปิดผ่านเว็บเบราว์เซอร์ด้วย npm run dev)\nกรุณารันด้วยคำสั่ง `npm.cmd run tauri dev` หรือดับเบิลคลิกไฟล์ `stockflow-th.exe` โดยตรง"
+      );
+      return;
+    }
     api
       .getAuthStatus()
       .then(setAuthStatus)
-      .catch((err) => showToast(extractErrorMessage(err), "error"));
-  }, [showToast]);
+      .catch((err) => {
+        const msg = extractErrorMessage(err);
+        setBootError(msg);
+        showToast(msg, "error");
+      });
+  }, [prefs.lang, showToast]);
+
+  useEffect(() => {
+    loadAuthStatus();
+  }, [loadAuthStatus]);
 
   useEffect(() => {
     syncNtpClock();
@@ -182,8 +203,37 @@ export function App() {
 
   if (!authStatus) {
     return (
-      <div className="min-h-screen bg-light-surface flex items-center justify-center text-body-md text-light-on-surface-variant">
-        {prefs.lang === "en" ? "Starting StockFlow TH..." : "กำลังเริ่มต้นโปรแกรม StockFlow TH..."}
+      <div className="min-h-screen bg-light-surface flex items-center justify-center p-4">
+        {bootError ? (
+          <div className="w-full max-w-lg bg-light-surface-container-lowest border border-light-error rounded p-6 flex flex-col gap-4">
+            <div className="flex items-start gap-3">
+              <span className="material-symbols-outlined text-headline-lg text-light-error shrink-0" aria-hidden="true">
+                error
+              </span>
+              <div className="min-w-0">
+                <h1 className="font-headline text-headline-md text-light-on-surface">
+                  {prefs.lang === "en" ? "Unable to start StockFlow TH" : "ไม่สามารถเริ่มต้นโปรแกรม StockFlow TH ได้"}
+                </h1>
+                <p className="text-body-md text-light-on-surface-variant mt-1 whitespace-pre-line">
+                  {bootError}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={loadAuthStatus}
+                className="px-4 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+              >
+                {prefs.lang === "en" ? "Retry" : "ลองใหม่อีกครั้ง"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="text-body-md text-light-on-surface-variant">
+            {prefs.lang === "en" ? "Starting StockFlow TH..." : "กำลังเริ่มต้นโปรแกรม StockFlow TH..."}
+          </div>
+        )}
       </div>
     );
   }
