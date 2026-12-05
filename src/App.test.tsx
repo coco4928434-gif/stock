@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./api";
@@ -40,9 +41,7 @@ vi.mock("./api", async () => {
       getDbInfo: vi.fn(),
       backupDatabase: vi.fn(),
       restoreDatabaseFile: vi.fn(),
-      exportBackupJson: vi.fn(),
       exportBackupJsonFile: vi.fn(),
-      restoreBackupJson: vi.fn(),
       restoreBackupJsonFile: vi.fn(),
       openDbFolder: vi.fn(),
     },
@@ -50,6 +49,7 @@ vi.mock("./api", async () => {
 });
 
 const mockedApi = vi.mocked(api);
+const mockedOpenDialog = vi.mocked(openDialog);
 
 const adminUser: UserPublic = {
   id: 1,
@@ -88,13 +88,15 @@ const sampleItems = [
   },
 ];
 
-describe("StockFlow TH UI v2", () => {
+describe("StockFlow UI v2", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
+    window.scrollTo = vi.fn();
     mockedApi.getNtpTimeStatus.mockResolvedValue({
       timestamp: "2026-12-05T14:30:00+07:00",
-      display_timestamp: "2026-12-05 14:30:00",
+      display_timestamp: "05/12/2026 14:30:00",
       time_source: "NTP",
       offset_ms: 0,
     });
@@ -112,6 +114,7 @@ describe("StockFlow TH UI v2", () => {
       items: sampleItems,
       active_count: 1,
       max_limit: 1000,
+      next_item_code: "ITM-002",
     });
     mockedApi.listLowStockProducts.mockResolvedValue(sampleItems);
   });
@@ -195,5 +198,171 @@ describe("StockFlow TH UI v2", () => {
     await waitFor(() => {
       expect(mockedApi.stockOut).not.toHaveBeenCalled();
     });
+  });
+
+  it("invokes api.stockOut when confirming Stock Out in ConfirmModal", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.stockOut.mockResolvedValue({
+      product: { ...sampleItems[0], quantity: 7 },
+      time_info: {
+        timestamp: "2026-12-05T14:35:00+07:00",
+        display_timestamp: "2026-12-05 14:35:00",
+        time_source: "NTP",
+        offset_ms: 0,
+      },
+    });
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /3\. ตัดของ/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: "3. ตัดของ" });
+
+    fireEvent.click(screen.getByText("กระดาษ A4"));
+    fireEvent.change(screen.getByPlaceholderText("กรอกจำนวน เช่น 5"), {
+      target: { value: "3" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("เช่น ผู้เบิก หรือแผนกที่นำไปใช้"), {
+      target: { value: "แผนกบัญชี" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /ยืนยันตัดของและลงประวัติ/i }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("ทวนซ้ำก่อนตัดของ")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "ยืนยันตัดของ" }));
+
+    await waitFor(() => {
+      expect(mockedApi.stockOut).toHaveBeenCalledWith(1, 3, "แผนกบัญชี");
+    });
+  });
+
+  it("blocks demotion and deletion of the last remaining Admin account in UsersView", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.listUsers.mockResolvedValue([adminUser, staffUser]);
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /5\. บัญชีผู้ใช้/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: /5\. บัญชีผู้ใช้/i });
+
+    // Wait for users table rows to load
+    const staffRow = (await screen.findByText("staff01")).closest("tr")!;
+    const adminRow = screen.getByText("กำลังใช้งาน").closest("tr")!;
+
+    const adminRoleSelect = within(adminRow).getByRole("combobox");
+    expect(adminRoleSelect).toBeDisabled();
+    expect(adminRoleSelect).toHaveAttribute(
+      "title",
+      "ต้องมีผู้ดูแลระบบอย่างน้อย 1 บัญชีเสมอ"
+    );
+
+    const adminDeleteBtn = within(adminRow).getByRole("button", { name: "ลบ" });
+    expect(adminDeleteBtn).toBeDisabled();
+    expect(adminDeleteBtn).toHaveAttribute(
+      "title",
+      "ต้องมีผู้ดูแลระบบอย่างน้อย 1 บัญชีเสมอ"
+    );
+
+    // Non-admin user remains editable and deletable
+    const staffRoleSelect = within(staffRow).getByRole("combobox");
+    expect(staffRoleSelect).not.toBeDisabled();
+    const staffDeleteBtn = within(staffRow).getByRole("button", { name: "ลบ" });
+    expect(staffDeleteBtn).not.toBeDisabled();
+  });
+
+  it("calls restoreDatabaseFile and shows post-restore notice on AuthScreen without calling logout", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.getDbInfo.mockResolvedValue({
+      db_path: "C:\\stock\\stockflow.db",
+      db_dir: "C:\\stock",
+      db_size_bytes: 24576,
+      active_products: 1,
+      total_logs: 2,
+      last_backup_at: "2026-12-05T14:00:00+07:00",
+    });
+    mockedOpenDialog.mockResolvedValue("C:\\backups\\stockflow-backup-2026-12-05.db");
+    mockedApi.restoreDatabaseFile.mockResolvedValue(undefined);
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /7\. สำรอง \/ กู้คืนข้อมูล/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: "7. สำรอง / กู้คืนข้อมูล" });
+
+    fireEvent.click(screen.getByRole("button", { name: /เลือกไฟล์กู้คืน \(\.db\)/i }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("ยืนยันการกู้คืนข้อมูล")).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "ยืนยันกู้คืนข้อมูล" }));
+
+    await waitFor(() => {
+      expect(mockedApi.restoreDatabaseFile).toHaveBeenCalledWith(
+        "C:\\backups\\stockflow-backup-2026-12-05.db"
+      );
+    });
+
+    // Rust backend already cleared the session; frontend must not call api.logout
+    expect(mockedApi.logout).not.toHaveBeenCalled();
+
+    // AuthScreen login view appears with post-restore confirmation notice
+    expect(await screen.findByText("เข้าสู่ระบบ StockFlow")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "กู้คืนข้อมูลสำเร็จ กรุณาเข้าสู่ระบบใหม่อีกครั้งด้วยบัญชีจากฐานข้อมูลที่กู้คืน"
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("calls restoreBackupJsonFile and shows post-restore notice on AuthScreen", async () => {
+    mockedApi.getAuthStatus.mockResolvedValue({
+      needs_setup: false,
+      current_user: adminUser,
+    });
+    mockedApi.getDbInfo.mockResolvedValue({
+      db_path: "C:\\stock\\stockflow.db",
+      db_dir: "C:\\stock",
+      db_size_bytes: 24576,
+      active_products: 1,
+      total_logs: 2,
+      last_backup_at: "2026-12-05T14:00:00+07:00",
+    });
+    mockedOpenDialog.mockResolvedValue("C:\\backups\\stockflow-backup-2026-12-05.json");
+    mockedApi.restoreBackupJsonFile.mockResolvedValue([5, 12]);
+
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "หน้าหลัก" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: /7\. สำรอง \/ กู้คืนข้อมูล/i })[0]);
+    await screen.findByRole("heading", { level: 1, name: "7. สำรอง / กู้คืนข้อมูล" });
+
+    fireEvent.click(screen.getByRole("button", { name: /เลือกไฟล์กู้คืน \(\.json\)/i }));
+
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "ยืนยันกู้คืนข้อมูล" }));
+
+    await waitFor(() => {
+      expect(mockedApi.restoreBackupJsonFile).toHaveBeenCalledWith(
+        "C:\\backups\\stockflow-backup-2026-12-05.json"
+      );
+    });
+
+    expect(mockedApi.logout).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(
+        "กู้คืนข้อมูลสำเร็จ กรุณาเข้าสู่ระบบใหม่อีกครั้งด้วยบัญชีจากฐานข้อมูลที่กู้คืน"
+      )
+    ).toBeInTheDocument();
   });
 });

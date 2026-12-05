@@ -4,8 +4,10 @@ import { AuthScreen } from "./components/AuthScreen";
 import { BackupView } from "./components/BackupView";
 import { HomeView } from "./components/HomeView";
 import { ItemsView } from "./components/ItemsView";
+import { formatLocalDisplayNow, LiveClock } from "./components/LiveClock";
 import { LogsView } from "./components/LogsView";
 import { Sidebar } from "./components/Sidebar";
+import { AppBootSkeleton } from "./components/Skeletons";
 import { StockListView } from "./components/StockListView";
 import { StockMoveView } from "./components/StockMoveView";
 import { UsersView } from "./components/UsersView";
@@ -15,6 +17,7 @@ import type {
   AuthStatus,
   DashboardStats,
   FontScale,
+  Lang,
   ProductDto,
   ProductsResponse,
   TimeResult,
@@ -22,22 +25,18 @@ import type {
   ViewId,
 } from "./types";
 
-function formatLocalDisplayNow(offsetMs: number): string {
-  const d = new Date(Date.now() + offsetMs);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
 export function App() {
   const [prefs, setPrefs] = useState<AppPrefs>(() => loadPrefs());
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [bootError, setBootError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [bootErrorKey, setBootErrorKey] = useState<"NO_TAURI" | string | null>(null);
   const [currentView, setCurrentView] = useState<ViewId>("home");
   const [preselectedInItemId, setPreselectedInItemId] = useState<number | null>(null);
   const [productsData, setProductsData] = useState<ProductsResponse>({
     items: [],
     active_count: 0,
     max_limit: 1000,
+    next_item_code: "ITM-001",
   });
   const [lowStockItems, setLowStockItems] = useState<ProductDto[]>([]);
   const [stats, setStats] = useState<DashboardStats>({
@@ -61,16 +60,28 @@ export function App() {
 
   const t = getT(prefs.lang);
 
-  // Sync theme, font-scale, and language to <html>
+  // Sync theme, font-scale, language, and document.title
   useEffect(() => {
     document.documentElement.classList.toggle("dark", prefs.theme === "dark");
     document.documentElement.setAttribute("data-font-scale", prefs.fontScale);
     document.documentElement.lang = prefs.lang;
+    document.title =
+      prefs.lang === "en"
+        ? "StockFlow — Supply Stock Manager"
+        : "StockFlow — โปรแกรมจัดการสต็อกของใช้";
     savePrefs(prefs);
   }, [prefs]);
 
   const showToast = useCallback((msg: string, type: "success" | "error" = "success") => {
     setToast({ msg, type });
+  }, []);
+
+  const navigateTo = useCallback((view: ViewId) => {
+    if (view !== "in") setPreselectedInItemId(null);
+    setCurrentView(view);
+    if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo(0, 0);
+    }
   }, []);
 
   const refreshData = useCallback(async () => {
@@ -85,9 +96,9 @@ export function App() {
       setLowStockItems(low);
       setRefreshTick((n) => n + 1);
     } catch (err) {
-      showToast(extractErrorMessage(err), "error");
+      showToast(extractErrorMessage(err, prefs.lang), "error");
     }
-  }, [showToast]);
+  }, [prefs.lang, showToast]);
 
   const syncNtpClock = useCallback(async () => {
     try {
@@ -99,16 +110,12 @@ export function App() {
   }, []);
 
   const loadAuthStatus = useCallback(() => {
-    setBootError(null);
+    setBootErrorKey(null);
     const isTauriEnv =
       typeof window !== "undefined" &&
       ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
     if (!isTauriEnv && import.meta.env.MODE !== "test") {
-      setBootError(
-        prefs.lang === "en"
-          ? "Tauri desktop runtime not detected. Please run with `npm.cmd run tauri dev` or open `stockflow-th.exe` instead of a web browser."
-          : "ไม่พบระบบ Tauri Desktop (คุณอาจเปิดผ่านเว็บเบราว์เซอร์ด้วย npm run dev)\nกรุณารันด้วยคำสั่ง `npm.cmd run tauri dev` หรือดับเบิลคลิกไฟล์ `stockflow-th.exe` โดยตรง"
-      );
+      setBootErrorKey("NO_TAURI");
       return;
     }
     api
@@ -116,10 +123,10 @@ export function App() {
       .then(setAuthStatus)
       .catch((err) => {
         const msg = extractErrorMessage(err);
-        setBootError(msg);
+        setBootErrorKey(msg);
         showToast(msg, "error");
       });
-  }, [prefs.lang, showToast]);
+  }, [showToast]);
 
   useEffect(() => {
     loadAuthStatus();
@@ -130,16 +137,6 @@ export function App() {
     const ntpPoll = setInterval(syncNtpClock, 60_000);
     return () => clearInterval(ntpPoll);
   }, [syncNtpClock]);
-
-  useEffect(() => {
-    const tick = setInterval(() => {
-      setTimeStatus((prev) => ({
-        ...prev,
-        display_timestamp: formatLocalDisplayNow(prev.offset_ms),
-      }));
-    }, 1000);
-    return () => clearInterval(tick);
-  }, []);
 
   useEffect(() => {
     if (authStatus?.current_user) {
@@ -157,16 +154,18 @@ export function App() {
     try {
       await api.logout();
       setAuthStatus({ needs_setup: false, current_user: null });
-      setCurrentView("home");
+      setAuthNotice(null);
+      navigateTo("home");
       setToast(null);
     } catch (err) {
-      showToast(extractErrorMessage(err), "error");
+      showToast(extractErrorMessage(err, prefs.lang), "error");
     }
   }
 
   function handleAuthSuccess(user: UserPublic, isInitialSetup: boolean) {
     setAuthStatus({ needs_setup: false, current_user: user });
-    setCurrentView("home");
+    setAuthNotice(null);
+    navigateTo("home");
     showToast(
       isInitialSetup
         ? prefs.lang === "en"
@@ -187,53 +186,55 @@ export function App() {
   }
 
   function handleToggleLang() {
-    setPrefs((prev) => {
-      const next = prev.lang === "th" ? "en" : "th";
-      showToast(
-        next === "en" ? "Switched language to English (EN)" : "เปลี่ยนภาษาเป็นภาษาไทย (TH) แล้ว"
-      );
-      return { ...prev, lang: next };
-    });
+    const next: Lang = prefs.lang === "th" ? "en" : "th";
+    setPrefs((prev) => ({ ...prev, lang: next }));
+    showToast(
+      next === "en" ? "Switched language to English (EN)" : "เปลี่ยนภาษาเป็นภาษาไทย (TH) แล้ว"
+    );
   }
 
   function handleRestockFromHome(productId: number) {
     setPreselectedInItemId(productId);
-    setCurrentView("in");
+    navigateTo("in");
   }
 
   if (!authStatus) {
+    if (!bootErrorKey) {
+      return <AppBootSkeleton />;
+    }
+    const resolvedBootError =
+      bootErrorKey === "NO_TAURI"
+        ? prefs.lang === "en"
+          ? "Tauri desktop runtime not detected (you may have opened the browser preview via `npm run dev:web`). Please run with `npm run dev` or open `stockflow-th.exe` directly."
+          : "ไม่พบระบบ Tauri Desktop (คุณอาจเปิดผ่านเว็บเบราว์เซอร์ด้วย `npm run dev:web`)\nกรุณารันด้วยคำสั่ง `npm run dev` หรือดับเบิลคลิกไฟล์ `stockflow-th.exe` โดยตรง"
+        : bootErrorKey;
+
     return (
       <div className="min-h-screen bg-light-surface flex items-center justify-center p-4">
-        {bootError ? (
-          <div className="w-full max-w-lg bg-light-surface-container-lowest border border-light-error rounded p-6 flex flex-col gap-4">
-            <div className="flex items-start gap-3">
-              <span className="material-symbols-outlined text-headline-lg text-light-error shrink-0" aria-hidden="true">
-                error
-              </span>
-              <div className="min-w-0">
-                <h1 className="font-headline text-headline-md text-light-on-surface">
-                  {prefs.lang === "en" ? "Unable to start StockFlow TH" : "ไม่สามารถเริ่มต้นโปรแกรม StockFlow TH ได้"}
-                </h1>
-                <p className="text-body-md text-light-on-surface-variant mt-1 whitespace-pre-line">
-                  {bootError}
-                </p>
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={loadAuthStatus}
-                className="px-4 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
-              >
-                {prefs.lang === "en" ? "Retry" : "ลองใหม่อีกครั้ง"}
-              </button>
+        <div className="w-full max-w-lg bg-light-surface-container-lowest border border-light-error rounded-2xl shadow-mac-sheet p-6 flex flex-col gap-4">
+          <div className="flex items-start gap-3">
+            <span className="material-symbols-outlined text-headline-lg text-light-error shrink-0" aria-hidden="true">
+              error
+            </span>
+            <div className="min-w-0">
+              <h1 className="font-headline text-headline-md text-light-on-surface">
+                {prefs.lang === "en" ? "Unable to start StockFlow" : "ไม่สามารถเริ่มต้นโปรแกรม StockFlow ได้"}
+              </h1>
+              <p className="text-body-md text-light-on-surface-variant mt-1 whitespace-pre-line">
+                {resolvedBootError}
+              </p>
             </div>
           </div>
-        ) : (
-          <div className="text-body-md text-light-on-surface-variant">
-            {prefs.lang === "en" ? "Starting StockFlow TH..." : "กำลังเริ่มต้นโปรแกรม StockFlow TH..."}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={loadAuthStatus}
+              className="px-4 py-2 rounded-lg bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change active:scale-[0.98]"
+            >
+              {prefs.lang === "en" ? "Retry" : "ลองใหม่อีกครั้ง"}
+            </button>
           </div>
-        )}
+        </div>
       </div>
     );
   }
@@ -243,6 +244,10 @@ export function App() {
       <AuthScreen
         mode={authStatus.needs_setup ? "setup" : "login"}
         lang={prefs.lang}
+        theme={prefs.theme}
+        notice={authNotice}
+        onToggleLang={handleToggleLang}
+        onToggleTheme={handleToggleTheme}
         onSuccess={handleAuthSuccess}
       />
     );
@@ -259,10 +264,7 @@ export function App() {
         theme={prefs.theme}
         lang={prefs.lang}
         fontScale={prefs.fontScale}
-        onNavigate={(view) => {
-          if (view !== "in") setPreselectedInItemId(null);
-          setCurrentView(view);
-        }}
+        onNavigate={navigateTo}
         onSetFontScale={handleSetFontScale}
         onToggleTheme={handleToggleTheme}
         onToggleLang={handleToggleLang}
@@ -270,13 +272,13 @@ export function App() {
 
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Status Header */}
-        <header className="bg-light-surface-container-lowest border-b border-light-outline-variant px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+        <header className="sticky top-0 z-20 bg-light-surface-container-lowest/85 backdrop-blur-md border-b border-light-outline-variant px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {currentView !== "home" && (
               <button
                 type="button"
-                onClick={() => setCurrentView("home")}
-                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm whitespace-nowrap"
+                onClick={() => navigateTo("home")}
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm whitespace-nowrap transition-colors duration-state-change"
               >
                 <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
                   arrow_back
@@ -289,25 +291,18 @@ export function App() {
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {/* NTP / Local Clock Indicator */}
-            <div
-              title={timeStatus.time_source === "NTP" ? t.ntpLabel : t.localTimeLabel}
-              className="flex items-center gap-2 px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-low whitespace-nowrap"
-            >
-              <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  timeStatus.time_source === "NTP" ? "bg-success" : "bg-warning"
-                }`}
-                aria-hidden="true"
-              />
-              <span className="font-mono text-mono-md text-light-on-surface tabular-nums">
-                {timeStatus.display_timestamp}
-              </span>
-            </div>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {/* Isolated Live Clock Indicator */}
+            <LiveClock
+              offsetMs={timeStatus.offset_ms}
+              timeSource={timeStatus.time_source}
+              lang={prefs.lang}
+            />
 
-            {/* Current User Pill & Logout */}
-            <div className="flex items-center gap-2 pl-2 pr-1.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-lowest whitespace-nowrap">
+            <span className="hidden sm:block h-5 w-px bg-light-outline-variant" aria-hidden="true" />
+
+            {/* Current User & Logout */}
+            <div className="flex items-center gap-2 whitespace-nowrap">
               {user.avatar_data_url ? (
                 <img
                   src={user.avatar_data_url}
@@ -316,7 +311,7 @@ export function App() {
                 />
               ) : (
                 <span
-                  className="material-symbols-outlined text-headline-sm text-light-primary"
+                  className="material-symbols-outlined text-headline-md text-light-primary"
                   aria-hidden="true"
                 >
                   account_circle
@@ -326,9 +321,9 @@ export function App() {
                 {user.username}
               </span>
               <span
-                className={`font-label text-label-sm px-2 py-0.5 rounded ${
+                className={`font-label text-label-sm px-2 py-0.5 rounded-md ${
                   user.role === "admin"
-                    ? "bg-success-container text-on-success-container"
+                    ? "bg-light-surface-variant text-light-primary"
                     : "bg-light-surface-container text-light-on-surface-variant"
                 }`}
               >
@@ -337,7 +332,7 @@ export function App() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="ml-1 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-surface-container-low hover:bg-light-error-container text-light-on-surface hover:text-light-on-error-container font-label text-label-sm transition-colors duration-state-change whitespace-nowrap"
+                className="ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-error-container text-light-on-surface hover:text-light-on-error-container font-label text-label-sm transition-colors duration-state-change whitespace-nowrap"
               >
                 <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
                   logout
@@ -352,7 +347,7 @@ export function App() {
         {toast && (
           <div
             role="status"
-            className={`mx-6 mt-4 px-4 py-3 rounded border flex items-center justify-between gap-3 ${
+            className={`mx-6 mt-4 px-4 py-3 rounded-xl mac-card border flex items-center justify-between gap-3 ${
               toast.type === "error"
                 ? "bg-light-error-container border-light-error text-light-on-error-container"
                 : "bg-success-container border-success text-on-success-container"
@@ -385,7 +380,7 @@ export function App() {
               lowStockItems={lowStockItems}
               userRole={user.role}
               lang={prefs.lang}
-              onNavigate={setCurrentView}
+              onNavigate={navigateTo}
               onRestockItem={handleRestockFromHome}
             />
           )}
@@ -394,6 +389,7 @@ export function App() {
               items={productsData.items}
               activeCount={productsData.active_count}
               maxLimit={productsData.max_limit}
+              nextItemCode={productsData.next_item_code}
               lang={prefs.lang}
               onRefresh={refreshData}
               onToast={showToast}
@@ -425,7 +421,7 @@ export function App() {
             <StockListView
               allItems={productsData.items}
               actorUsername={user.username}
-              currentTimestamp={timeStatus.display_timestamp}
+              timeOffsetMs={timeStatus.offset_ms}
               refreshTrigger={refreshTick}
               lang={prefs.lang}
               onToast={showToast}
@@ -450,7 +446,7 @@ export function App() {
             <LogsView
               userRole={user.role}
               actorUsername={user.username}
-              currentTimestamp={timeStatus.display_timestamp}
+              timeOffsetMs={timeStatus.offset_ms}
               refreshTrigger={refreshTick}
               lang={prefs.lang}
               onToast={showToast}
@@ -462,8 +458,11 @@ export function App() {
               lang={prefs.lang}
               onRefresh={refreshData}
               onRestored={async () => {
-                await handleLogout();
-                showToast(
+                setAuthStatus({ needs_setup: false, current_user: null });
+                setToast(null);
+                setPreselectedInItemId(null);
+                setCurrentView("home");
+                setAuthNotice(
                   prefs.lang === "en"
                     ? "Data restored! Please sign in again with an account from the restored database."
                     : "กู้คืนข้อมูลสำเร็จ กรุณาเข้าสู่ระบบใหม่อีกครั้งด้วยบัญชีจากฐานข้อมูลที่กู้คืน"

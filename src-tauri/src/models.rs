@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_ACTIVE_PRODUCTS: usize = 1_000;
+pub const MAX_PRODUCT_QUANTITY: i64 = 1_000_000_000_000;
 pub const MAX_LOG_ROWS: usize = 9_999_999;
 pub const NEAR_LOG_LIMIT: usize = 9_500_000;
 pub const MAX_IMAGE_DIM: u32 = 500;
+pub const MAX_UPLOAD_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_RESTORE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+pub const MAX_BACKUP_JSON_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UserPublic {
@@ -42,6 +46,7 @@ pub struct ProductsResponse {
     pub items: Vec<ProductDto>,
     pub active_count: usize,
     pub max_limit: usize,
+    pub next_item_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

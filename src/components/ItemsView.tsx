@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useMemo, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api, extractErrorMessage } from "../api";
 import { getT, UNIT_OPTIONS } from "../i18n";
 import type { Lang, ProductDto } from "../types";
@@ -9,6 +9,7 @@ interface ItemsViewProps {
   items: ProductDto[];
   activeCount: number;
   maxLimit: number;
+  nextItemCode: string;
   lang: Lang;
   onRefresh: () => Promise<void>;
   onToast: (msg: string, type?: "success" | "error") => void;
@@ -18,6 +19,7 @@ export function ItemsView({
   items,
   activeCount,
   maxLimit,
+  nextItemCode,
   lang,
   onRefresh,
   onToast,
@@ -25,7 +27,8 @@ export function ItemsView({
   const t = getT(lang);
   const isEn = lang === "en";
 
-  const [itemCode, setItemCode] = useState("");
+  const [itemCode, setItemCode] = useState(nextItemCode);
+  const [codeEdited, setCodeEdited] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [unitSelect, setUnitSelect] = useState("ชิ้น");
@@ -43,15 +46,39 @@ export function ItemsView({
   const [editCode, setEditCode] = useState("");
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
-  const [editUnit, setEditUnit] = useState("ชิ้น");
+  const [editUnitSelect, setEditUnitSelect] = useState("ชิ้น");
+  const [editCustomUnit, setEditCustomUnit] = useState("");
   const [editMinQty, setEditMinQty] = useState("5");
   const [editImageBytes, setEditImageBytes] = useState<number[] | null>(null);
+  const [editPreviewUrl, setEditPreviewUrl] = useState<string | null>(null);
+  const [editImageMeta, setEditImageMeta] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const editFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Delete ConfirmModal state
   const [deletingTarget, setDeletingTarget] = useState<ProductDto | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   const isAtLimit = activeCount >= maxLimit;
+
+  // Keep itemCode synced with latest running code until the user edits it
+  useEffect(() => {
+    if (!codeEdited) {
+      setItemCode(nextItemCode);
+    }
+  }, [nextItemCode, codeEdited]);
+
+  // Close Edit Modal on Escape
+  useEffect(() => {
+    if (!editingItem) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !savingEdit) {
+        setEditingItem(null);
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [editingItem, savingEdit]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -66,10 +93,13 @@ export function ItemsView({
 
   async function readImageFile(
     e: ChangeEvent<HTMLInputElement>,
-    onLoaded: (bytes: number[], dataUrl: string | null, meta: string) => void
+    onLoaded: (bytes: number[] | null, dataUrl: string | null, meta: string) => void
   ) {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file) {
+      onLoaded(null, null, "");
+      return;
+    }
     try {
       const buffer = await file.arrayBuffer();
       const bytes = Array.from(new Uint8Array(buffer));
@@ -88,8 +118,23 @@ export function ItemsView({
     }
   }
 
+  function clearAddPhoto() {
+    setImageBytes(null);
+    setPreviewUrl(null);
+    setImageMeta("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function clearEditPhoto() {
+    setEditImageBytes(null);
+    setEditPreviewUrl(null);
+    setEditImageMeta("");
+    if (editFileInputRef.current) editFileInputRef.current.value = "";
+  }
+
   async function handleAddSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     if (isAtLimit) {
       onToast(
         isEn
@@ -117,15 +162,13 @@ export function ItemsView({
         imageBytes
       );
       setItemCode("");
+      setCodeEdited(false);
       setName("");
       setDescription("");
       setUnitSelect("ชิ้น");
       setCustomUnit("");
       setMinQtyInput("");
-      setImageBytes(null);
-      setPreviewUrl(null);
-      setImageMeta("");
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      clearAddPhoto();
       await onRefresh();
       onToast(
         isEn
@@ -133,7 +176,7 @@ export function ItemsView({
           : `เพิ่มของใช้ "${created.name}" (หน่วย: ${created.unit}) เรียบร้อยแล้ว`
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setSubmitting(false);
     }
@@ -144,14 +187,25 @@ export function ItemsView({
     setEditCode(item.item_code);
     setEditName(item.name);
     setEditDesc(item.description);
-    setEditUnit(item.unit);
+    const knownUnit = UNIT_OPTIONS.some((opt) => opt.value === item.unit);
+    if (knownUnit) {
+      setEditUnitSelect(item.unit);
+      setEditCustomUnit("");
+    } else {
+      setEditUnitSelect("__custom__");
+      setEditCustomUnit(item.unit);
+    }
     setEditMinQty(String(item.min_qty));
     setEditImageBytes(null);
+    setEditPreviewUrl(null);
+    setEditImageMeta("");
   }
 
   async function handleSaveEdit(e: FormEvent) {
     e.preventDefault();
-    if (!editingItem || !editName.trim()) return;
+    if (!editingItem || !editName.trim() || savingEdit) return;
+    const resolvedEditUnit =
+      editUnitSelect === "__custom__" ? editCustomUnit.trim() || "ชิ้น" : editUnitSelect;
     const parsedMin = Number.parseInt(editMinQty, 10);
     const minQty = Number.isInteger(parsedMin) && parsedMin >= 1 ? parsedMin : 5;
 
@@ -162,7 +216,7 @@ export function ItemsView({
         editCode.trim(),
         editName.trim(),
         editDesc.trim(),
-        editUnit.trim() || "ชิ้น",
+        resolvedEditUnit,
         minQty,
         editImageBytes
       );
@@ -174,7 +228,7 @@ export function ItemsView({
           : `อัปเดตข้อมูล "${updated.name}" เรียบร้อยแล้ว`
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setSavingEdit(false);
     }
@@ -194,11 +248,12 @@ export function ItemsView({
   }
 
   async function confirmDelete() {
-    if (!deletingTarget) return;
+    if (!deletingTarget || deletingBusy) return;
     const target = deletingTarget;
-    setDeletingTarget(null);
+    setDeletingBusy(true);
     try {
       await api.deleteProduct(target.id);
+      setDeletingTarget(null);
       await onRefresh();
       onToast(
         isEn
@@ -206,7 +261,9 @@ export function ItemsView({
           : `ลบของใช้ "${target.name}" และคืนโควตาเรียบร้อยแล้ว`
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
+    } finally {
+      setDeletingBusy(false);
     }
   }
 
@@ -216,17 +273,17 @@ export function ItemsView({
         {/* Add Item Form */}
         <form
           onSubmit={handleAddSubmit}
-          className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col gap-4"
+          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-4"
         >
           <div className="flex items-center justify-between border-b border-light-outline-variant pb-3">
             <h2 className="font-headline text-headline-sm text-light-on-surface">
               {t.addItemTitle}
             </h2>
             <span
-              className={`font-mono text-mono-md px-2 py-0.5 rounded tabular-nums ${
+              className={`font-mono text-mono-md px-2 py-0.5 rounded-md tabular-nums ${
                 isAtLimit
                   ? "bg-light-error-container text-light-on-error-container"
-                  : "bg-light-surface-container text-light-primary"
+                  : "bg-light-surface-variant text-light-primary"
               }`}
             >
               {activeCount.toLocaleString()} / {maxLimit.toLocaleString()}
@@ -240,9 +297,12 @@ export function ItemsView({
             <input
               type="text"
               value={itemCode}
-              onChange={(e) => setItemCode(e.target.value)}
+              onChange={(e) => {
+                setItemCode(e.target.value);
+                setCodeEdited(true);
+              }}
               placeholder={t.itemCodePh}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             />
           </label>
 
@@ -256,7 +316,7 @@ export function ItemsView({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t.itemNamePh}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             />
           </label>
 
@@ -269,7 +329,7 @@ export function ItemsView({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t.itemDescPh}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             />
           </label>
 
@@ -281,7 +341,7 @@ export function ItemsView({
               id="item-unit-select"
               value={unitSelect}
               onChange={(e) => setUnitSelect(e.target.value)}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             >
               {UNIT_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -296,7 +356,7 @@ export function ItemsView({
                 value={customUnit}
                 onChange={(e) => setCustomUnit(e.target.value)}
                 placeholder={t.itemUnitPh}
-                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+                className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
               />
             )}
           </div>
@@ -312,7 +372,7 @@ export function ItemsView({
               value={minQtyInput}
               onChange={(e) => setMinQtyInput(e.target.value)}
               placeholder={t.itemMinPh}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             />
           </label>
 
@@ -331,19 +391,28 @@ export function ItemsView({
                   setImageMeta(meta);
                 })
               }
-              className="w-full text-body-sm text-light-on-surface-variant file:mr-3 file:py-2 file:px-3 file:rounded file:border file:border-light-outline-variant file:bg-light-surface-container-low file:text-light-on-surface file:font-label file:text-label-sm hover:file:bg-light-surface-container"
+              className="w-full text-body-sm text-light-on-surface-variant file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-light-outline-variant file:bg-light-surface-container-low file:text-light-on-surface file:font-label file:text-label-sm hover:file:bg-light-surface-container"
             />
             <p className="text-body-sm text-light-on-surface-variant">{t.itemImageHint}</p>
             {previewUrl && (
-              <div className="mt-1 p-2 rounded border border-light-outline-variant bg-light-surface-container-low flex items-center gap-3">
-                <img
-                  src={previewUrl}
-                  alt="Preview"
-                  className="w-14 h-14 object-cover rounded border border-light-outline-variant shrink-0"
-                />
-                <div className="font-mono text-mono-sm text-light-on-surface-variant break-all">
-                  {imageMeta}
+              <div className="mt-1 p-2 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={previewUrl}
+                    alt="Preview"
+                    className="w-14 h-14 object-cover rounded-lg border border-light-outline-variant shrink-0"
+                  />
+                  <div className="font-mono text-mono-sm text-light-on-surface-variant break-all">
+                    {imageMeta}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={clearAddPhoto}
+                  className="shrink-0 px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-error-container text-light-error font-label text-label-sm"
+                >
+                  {isEn ? "Clear" : "ล้างรูป"}
+                </button>
               </div>
             )}
           </div>
@@ -351,7 +420,7 @@ export function ItemsView({
           <button
             type="submit"
             disabled={isAtLimit || submitting}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-all duration-state-change active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
               add_circle
@@ -371,7 +440,7 @@ export function ItemsView({
         </form>
 
         {/* Existing Items Table */}
-        <div className="lg:col-span-2 bg-light-surface-container-lowest border border-light-outline-variant rounded overflow-hidden">
+        <div className="lg:col-span-2 bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card overflow-hidden">
           <div className="px-5 py-4 border-b border-light-outline-variant flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-headline text-headline-sm text-light-on-surface">
@@ -393,7 +462,7 @@ export function ItemsView({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t.searchItemsPh}
-                className="w-full rounded border border-light-outline-variant bg-light-surface-container-low pl-9 pr-3 py-1.5 text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+                className="w-full rounded-lg border border-light-outline-variant bg-light-surface-container-low pl-9 pr-3 py-1.5 text-body-sm text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
               />
             </div>
           </div>
@@ -455,7 +524,7 @@ export function ItemsView({
                           <button
                             type="button"
                             onClick={() => openEditModal(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors duration-state-change"
                           >
                             <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
                               edit
@@ -464,10 +533,17 @@ export function ItemsView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => requestDelete(item)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border font-label text-label-sm transition-colors duration-state-change ${
+                            title={
                               item.quantity > 0
-                                ? "border-light-outline-variant text-light-outline hover:bg-light-surface-container"
+                                ? isEn
+                                  ? `Cannot delete: ${item.quantity} ${item.unit} still in stock (must be 0)`
+                                  : `ไม่สามารถลบได้: ยังมีคงเหลือ ${item.quantity} ${item.unit} (ต้องตัดของให้เหลือ 0 ก่อน)`
+                                : ""
+                            }
+                            onClick={() => requestDelete(item)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-label text-label-sm transition-colors duration-state-change ${
+                              item.quantity > 0
+                                ? "border-light-outline-variant text-light-outline opacity-65 hover:bg-light-surface-container"
                                 : "border-light-outline-variant text-light-error hover:bg-light-error-container"
                             }`}
                           >
@@ -489,10 +565,12 @@ export function ItemsView({
 
       {/* Edit Item Modal */}
       {editingItem && (
-        <div className="fixed inset-0 z-50 bg-light-inverse-surface/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-sm flex items-center justify-center p-4">
           <form
+            role="dialog"
+            aria-modal="true"
             onSubmit={handleSaveEdit}
-            className="w-full max-w-lg bg-light-surface-container-lowest border border-light-outline-variant rounded p-6 flex flex-col gap-4"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-light-surface-container-lowest border border-light-outline-variant rounded-2xl shadow-mac-sheet p-6 flex flex-col gap-4"
           >
             <div className="flex items-center justify-between border-b border-light-outline-variant pb-3">
               <h3 className="font-headline text-headline-md text-light-on-surface">
@@ -501,8 +579,8 @@ export function ItemsView({
               <button
                 type="button"
                 onClick={() => setEditingItem(null)}
-                className="text-light-on-surface-variant hover:text-light-on-surface"
-                aria-label="Close"
+                className="p-1.5 rounded-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low transition-colors duration-state-change"
+                aria-label={isEn ? "Close" : "ปิด"}
               >
                 <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
                   close
@@ -520,22 +598,38 @@ export function ItemsView({
                   required
                   value={editCode}
                   onChange={(e) => setEditCode(e.target.value)}
-                  className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
+                  className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
                 />
               </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="font-label text-label-sm text-light-on-surface">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="edit-item-unit-select" className="font-label text-label-sm text-light-on-surface">
                   {t.itemUnitLabel}
-                </span>
-                <input
-                  type="text"
-                  required
-                  value={editUnit}
-                  onChange={(e) => setEditUnit(e.target.value)}
-                  className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
-                />
-              </label>
+                </label>
+                <select
+                  id="edit-item-unit-select"
+                  value={editUnitSelect}
+                  onChange={(e) => setEditUnitSelect(e.target.value)}
+                  className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                >
+                  {UNIT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {isEn ? opt.labelEn : opt.labelTh}
+                    </option>
+                  ))}
+                  <option value="__custom__">{t.itemUnitCustomOpt}</option>
+                </select>
+                {editUnitSelect === "__custom__" && (
+                  <input
+                    type="text"
+                    required
+                    value={editCustomUnit}
+                    onChange={(e) => setEditCustomUnit(e.target.value)}
+                    placeholder={t.itemUnitPh}
+                    className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                  />
+                )}
+              </div>
             </div>
 
             <label className="flex flex-col gap-1">
@@ -547,7 +641,7 @@ export function ItemsView({
                 required
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
               />
             </label>
 
@@ -559,7 +653,7 @@ export function ItemsView({
                 type="text"
                 value={editDesc}
                 onChange={(e) => setEditDesc(e.target.value)}
-                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
               />
             </label>
 
@@ -574,36 +668,71 @@ export function ItemsView({
                 required
                 value={editMinQty}
                 onChange={(e) => setEditMinQty(e.target.value)}
-                className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
+                className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 font-mono text-mono-md text-light-on-surface"
               />
             </label>
 
-            <label className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               <span className="font-label text-label-sm text-light-on-surface">
                 {isEn ? "Replace Photo (Optional)" : "เปลี่ยนรูปภาพ (ไม่บังคับ)"}
               </span>
+              <div className="p-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <ProductThumb
+                    src={editPreviewUrl ?? editingItem.image_data_url}
+                    alt={editName || editingItem.name}
+                    sizeClass="w-12 h-12"
+                  />
+                  <div className="text-body-sm text-light-on-surface-variant break-all">
+                    {editPreviewUrl
+                      ? editImageMeta
+                      : editingItem.image_data_url
+                        ? isEn
+                          ? "Current photo"
+                          : "รูปภาพปัจจุบัน"
+                        : isEn
+                          ? "No photo"
+                          : "ยังไม่มีรูปภาพ"}
+                  </div>
+                </div>
+                {editPreviewUrl && (
+                  <button
+                    type="button"
+                    onClick={clearEditPhoto}
+                    className="shrink-0 px-2.5 py-1 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-error-container text-light-error font-label text-label-sm"
+                  >
+                    {isEn ? "Clear" : "ล้างรูป"}
+                  </button>
+                )}
+              </div>
               <input
+                ref={editFileInputRef}
                 type="file"
                 accept=".jpg,.jpeg,.png,.webp,.bmp,.gif,image/*"
                 onChange={(e) =>
-                  readImageFile(e, (bytes) => setEditImageBytes(bytes))
+                  readImageFile(e, (bytes, url, meta) => {
+                    setEditImageBytes(bytes);
+                    setEditPreviewUrl(url);
+                    setEditImageMeta(meta);
+                  })
                 }
-                className="w-full text-body-sm text-light-on-surface-variant file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-light-outline-variant file:bg-light-surface-container-low file:text-light-on-surface file:font-label file:text-label-sm"
+                className="w-full text-body-sm text-light-on-surface-variant file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-light-outline-variant file:bg-light-surface-container-low file:text-light-on-surface file:font-label file:text-label-sm"
               />
-            </label>
+            </div>
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={savingEdit}
                 onClick={() => setEditingItem(null)}
-                className="px-4 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest font-label text-label-sm text-light-on-surface"
+                className="px-4 py-2 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low font-label text-label-sm text-light-on-surface transition-colors duration-state-change"
               >
                 {isEn ? "Cancel" : "ยกเลิก"}
               </button>
               <button
                 type="submit"
                 disabled={savingEdit}
-                className="px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm disabled:opacity-50"
+                className="px-4 py-2 rounded-lg bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-sm transition-all duration-state-change active:scale-[0.98] disabled:opacity-50"
               >
                 {savingEdit ? (isEn ? "Saving..." : "กำลังบันทึก...") : isEn ? "Save Changes" : "บันทึกการแก้ไข"}
               </button>
@@ -617,6 +746,7 @@ export function ItemsView({
         open={Boolean(deletingTarget)}
         lang={lang}
         tone="danger"
+        busy={deletingBusy}
         title={isEn ? "Confirm Item Deletion" : "ยืนยันการลบของใช้"}
         message={
           deletingTarget

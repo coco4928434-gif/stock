@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { Lang } from "../types";
 
 interface ConfirmModalProps {
@@ -7,6 +8,7 @@ interface ConfirmModalProps {
   confirmText?: string;
   cancelText?: string;
   tone?: "warning" | "danger";
+  busy?: boolean;
   lang: Lang;
   onConfirm: () => void;
   onCancel: () => void;
@@ -19,10 +21,22 @@ export function ConfirmModal({
   confirmText,
   cancelText,
   tone = "warning",
+  busy = false,
   lang,
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !busy) {
+        onCancel();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
 
   const isDanger = tone === "danger";
@@ -30,15 +44,15 @@ export function ConfirmModal({
   const cancelLabel = cancelText ?? (lang === "en" ? "Cancel" : "ยกเลิก");
 
   return (
-    <div className="fixed inset-0 z-50 bg-light-inverse-surface/70 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-sm flex items-center justify-center p-4">
       <div
         role="dialog"
         aria-modal="true"
-        className="w-full max-w-lg bg-light-surface-container-lowest border-2 border-light-outline rounded p-6 flex flex-col gap-5"
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-light-surface-container-lowest border border-light-outline-variant rounded-2xl shadow-mac-sheet p-6 flex flex-col gap-5"
       >
-        <div className="flex items-start gap-3 border-b border-light-outline-variant pb-4">
+        <div className="flex items-start gap-3.5 border-b border-light-outline-variant pb-4">
           <div
-            className={`w-11 h-11 rounded flex items-center justify-center shrink-0 ${
+            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
               isDanger
                 ? "bg-light-error-container text-light-on-error-container"
                 : "bg-warning-container text-on-warning-container"
@@ -59,21 +73,23 @@ export function ConfirmModal({
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
+            disabled={busy}
             onClick={onCancel}
-            className="px-4 py-3 rounded border border-light-outline bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-lg"
+            className="px-4 py-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-lg transition-colors duration-state-change disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
+            disabled={busy}
             onClick={onConfirm}
-            className={`px-4 py-3 rounded font-label text-label-lg hover:opacity-90 ${
+            className={`px-4 py-2.5 rounded-lg font-label text-label-lg hover:opacity-90 transition-all duration-state-change active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
               isDanger
                 ? "bg-light-error text-light-on-error"
                 : "bg-light-secondary text-light-on-secondary"
             }`}
           >
-            {okLabel}
+            {busy ? (lang === "en" ? "Processing..." : "กำลังดำเนินการ...") : okLabel}
           </button>
         </div>
       </div>

@@ -3,26 +3,26 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>คู่มือการใช้งาน StockFlow TH — ฉบับเข้าใจง่ายสำหรับผู้เริ่มต้น</title>
+  <title>คู่มือการใช้งาน StockFlow — ฉบับเข้าใจง่ายสำหรับผู้เริ่มต้น</title>
   <style>
     :root {
-      --primary: #00543b;
-      --primary-light: #0d6e4f;
-      --primary-soft: #dae5dd;
-      --success-bg: #bdffde;
-      --success-text: #003826;
-      --warn-bg: #ffdbc8;
-      --warn-text: #512300;
-      --warn-accent: #984800;
-      --error-bg: #ffdad6;
-      --error-text: #93000a;
-      --surface: #f7faf5;
+      --primary: #0066d6;
+      --primary-light: #2563eb;
+      --primary-soft: #e8f1ff;
+      --success-bg: #e7f7ee;
+      --success-text: #0f5132;
+      --warn-bg: #fef3c7;
+      --warn-text: #78350f;
+      --warn-accent: #b45309;
+      --error-bg: #fee4e2;
+      --error-text: #912018;
+      --surface: #f5f6f8;
       --card: #ffffff;
-      --muted-bg: #f1f5f0;
-      --border: #bec9c1;
-      --text: #181d1a;
-      --text-muted: #3f4943;
-      --radius: 10px;
+      --muted-bg: #f0f2f6;
+      --border: #dfe3ea;
+      --text: #1d1d1f;
+      --text-muted: #51555e;
+      --radius: 12px;
     }
 
     * {
@@ -417,7 +417,7 @@
       <div class="brand">
         <div class="brand-icon">SF</div>
         <div>
-          <div class="brand-title">StockFlow TH</div>
+          <div class="brand-title">StockFlow</div>
           <div class="brand-sub">คู่มือผู้ใช้งาน (Fool-Proof)</div>
         </div>
       </div>
@@ -441,7 +441,7 @@
     <!-- Main Guide -->
     <main class="content">
       <div class="hero">
-        <h1>คู่มือการใช้งานโปรแกรม StockFlow TH</h1>
+        <h1>คู่มือการใช้งานโปรแกรม StockFlow</h1>
         <p>
           ฉบับเข้าใจง่ายสำหรับผู้เริ่มต้นใช้งาน — ทำตามทีละขั้นได้ทันที ไม่ต้องติดตั้งโปรแกรมเสริม
           พร้อมภาพจำลองหน้าจอทุกขั้นตอน
@@ -482,13 +482,25 @@
           </li>
         </ol>
 
+        <div class="callout callout-danger">
+          <strong>⚠️ ห้ามวางไฟล์ใน <code>C:\Program Files\</code>:</strong>
+          ต้องวาง <code>stockflow-th.exe</code> ในโฟลเดอร์ที่เขียนไฟล์ได้ เช่น <code>D:\StockFlowTH\</code>, หน้าจอ <code>Desktop</code> หรือ <code>Documents</code>
+          เพื่อให้โปรแกรมสามารถสร้างและบันทึกไฟล์ฐานข้อมูล <code>stockflow.db</code> ข้างไฟล์โปรแกรมได้โดยไม่ติดสิทธิ์ของ Windows
+        </div>
+
+        <div class="callout callout-warn">
+          <strong>🛡️ ข้อควรทราบเมื่อเปิดครั้งแรกบน Windows:</strong><br/>
+          • <strong>Windows SmartScreen:</strong> หาก Windows ขึ้นหน้าต่างสีน้ำเงินแจ้งเตือนแอปไม่รู้จัก (<em>Windows protected your PC</em>) ให้กดที่ข้อความ <strong>"ข้อมูลเพิ่มเติม (More info)"</strong> แล้วกดปุ่ม <strong>"เรียกใช้ต่อไป (Run anyway)"</strong><br/>
+          • <strong>WebView2 (สำหรับ Windows 10 รุ่นเก่ามาก):</strong> Windows 11 และ Windows 10 รุ่นปัจจุบันมีให้พร้อมใช้งานอยู่แล้ว แต่หากใช้ Windows 10 รุ่นเก่ามากแล้วเปิดหน้าต่างไม่ขึ้น อาจต้องติดตั้ง <strong>Microsoft Edge WebView2 Runtime</strong> เพิ่มเติมก่อนใช้งานครับ
+        </div>
+
         <div class="mockup">
           <div class="mockup-bar">
             <span>ภาพจำลอง: หน้าจอเข้าสู่ระบบ</span>
-            <span>StockFlow TH</span>
+            <span>StockFlow</span>
           </div>
           <div style="max-width: 340px; margin: 0 auto; background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 16px;">
-            <div style="font-weight: 700; margin-bottom: 10px;">🔒 เข้าสู่ระบบ StockFlow TH</div>
+            <div style="font-weight: 700; margin-bottom: 10px;">🔒 เข้าสู่ระบบ StockFlow</div>
             <div style="font-size: 13px; margin-bottom: 4px;">Username</div>
             <div style="border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-bottom: 10px; color: #6f7a73;">กรอกชื่อผู้ใช้งาน...</div>
             <div style="font-size: 13px; margin-bottom: 4px;">Password</div>
@@ -536,7 +548,7 @@
 
         <div class="mockup">
           <div class="mockup-bar">
-            <span>ภาพจำลอง: หน้าหลัก StockFlow TH</span>
+            <span>ภาพจำลอง: หน้าหลัก StockFlow</span>
             <span>🟢 2026-12-05 14:30:00 &nbsp;|&nbsp; 👤 admin [ออกจากระบบ]</span>
           </div>
           <div class="mini-card" style="margin-bottom: 10px; background: #fff9f5; border-color: #e07a2f;">
@@ -582,7 +594,7 @@
                 <li><strong>รายละเอียดเพิ่มเติม</strong> (ไม่บังคับ): เช่น <code>ชั้นวาง A2</code> (ช่วยให้ค้นหาง่ายขึ้น)</li>
                 <li><strong>หน่วยนับ</strong>: เลือกจากรายการที่มีให้ (เช่น ชิ้น, กล่อง, รีม, ม้วน) หรือเลือก <em>"อื่นๆ (พิมพ์เอง)..."</em></li>
                 <li><strong>เกณฑ์แจ้งเตือนใกล้หมด</strong>: ค่าเริ่มต้นคือ <code>5</code> (ถ้ายอดเหลือน้อยกว่าเลขนี้ จะเด้งเตือนที่หน้าหลัก)</li>
-                <li><strong>รูปภาพ</strong>: เลือกรูปจากมือถือหรือคอมได้เลย (<code>.jpg</code> / <code>.png</code> / <code>.webp</code>) โปรแกรมจะ <strong>ย่อขนาดไม่เกิน 500×500 px ให้อัตโนมัติ</strong></li>
+                <li><strong>รูปภาพ</strong>: เลือกรูปจากมือถือหรือคอมได้เลย รองรับไฟล์ <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.bmp</code> และ <code>.gif</code> โปรแกรมจะ <strong>ย่อขนาดไม่เกิน 500×500 px ให้อัตโนมัติ</strong></li>
               </ul>
             </div>
           </li>
@@ -699,6 +711,7 @@
             <div>
               กดปุ่ม <strong>"ส่งออก / พิมพ์รายงาน"</strong> เพื่อเปิดตัวอย่างกระดาษ <strong>A4</strong> (มีช่องเซ็นชื่อผู้จัดทำและผู้ตรวจสอบ)
               สามารถกด <strong>พิมพ์ A4</strong> หรือกด <strong>ส่งออก Excel (.xlsx)</strong> เก็บไว้ได้เลย
+              โดยทั้งการพิมพ์ A4 และการส่งออก Excel จะ <strong>อ้างอิงตามตัวกรองที่เปิดใช้อยู่ขณะนั้น</strong> (เช่น คำค้นหา และ/หรือ ตัวกรอง <em>เฉพาะของใกล้หมด</em>)
             </div>
           </li>
         </ol>
@@ -729,9 +742,15 @@
           </li>
         </ol>
 
+        <div class="callout callout-warn">
+          <strong>กฎความปลอดภัยบัญชีผู้ดูแลระบบ:</strong> ระบบบังคับให้ต้องมี <strong>บัญชี Admin ที่ใช้งานได้อย่างน้อย 1 บัญชีเสมอ</strong>
+          จึงไม่สามารถลบหรือลดสิทธิ์ Admin คนสุดท้ายลงเป็น <code>user</code> ได้ (รวมถึงไม่สามารถลบหรือลดสิทธิ์บัญชีของตัวเองที่กำลังใช้งานอยู่)
+        </div>
+
         <div class="callout callout-tip">
-          <strong>บัญชีฉุกเฉินของระบบ:</strong> ระบบมีบัญชี <code>administrator</code> (รหัสผ่าน <code>administrator</code>) ที่ถูกล็อกถาวรไว้เป็นบัญชีสำรอง
-          เผื่อกรณีผู้ดูแลระบบลืมรหัสผ่านหลัก จะยังสามารถล็อกอินเข้ามากู้คืนและรีเซ็ตรหัสผ่านให้คนอื่นได้ครับ
+          <strong>บัญชีฉุกเฉินของระบบ (ซ่อนจากรายชื่อปกติ):</strong> ระบบมีบัญชีหลักสำหรับกู้คืนฉุกเฉินชื่อ <code>administrator</code> (รหัสผ่านเริ่มต้น <code>administrator</code>) ที่ถูกล็อกสิทธิ์ถาวร
+          และ <strong>ตั้งใจซ่อนไว้ไม่ให้แสดงในตารางรายชื่อผู้ใช้ปกติ</strong> เพื่อป้องกันการแก้ไขหรือลบโดยไม่ได้ตั้งใจ
+          เผื่อกรณีผู้ดูแลระบบลืมรหัสผ่านหลัก จะยังสามารถล็อกอินเข้ามากู้คืนและรีเซ็ตรหัสผ่านให้บัญชีอื่นได้ครับ
         </div>
       </section>
 
@@ -761,6 +780,7 @@
             <div>
               กดปุ่ม <strong>"ส่งออก / พิมพ์รายงาน"</strong> เพื่อเลือก <strong>ช่วงวันที่ (ตั้งแต่วันที่ - ถึงวันที่)</strong>
               แล้วสั่ง <strong>พิมพ์ A4</strong> หรือ <strong>ส่งออกเป็นไฟล์ Excel (.xlsx)</strong>
+              โดยทั้งการพิมพ์ A4 และการส่งออก Excel จะ <strong>อ้างอิงตามตัวกรองทั้งหมดที่เลือกไว้</strong> (คำค้นหา, ประเภทการกระทำ และช่วงวันที่)
             </div>
           </li>
         </ol>
@@ -780,7 +800,7 @@
         <ol class="steps">
           <li>
             <span class="step-num">1</span>
-            <div>ปิดโปรแกรม <strong>StockFlow TH</strong> ให้สนิทก่อน</div>
+            <div>ปิดโปรแกรม <strong>StockFlow</strong> ให้สนิทก่อน</div>
           </li>
           <li>
             <span class="step-num">2</span>
@@ -788,15 +808,25 @@
           </li>
         </ol>
 
-        <h3>วิธีที่ 2: สำรองและกู้คืนผ่านเมนู 7</h3>
+        <h3>วิธีที่ 2: สำรองและกู้คืนเป็นไฟล์ผ่านเมนู 7</h3>
         <ol class="steps">
           <li>
             <span class="step-num">1</span>
-            <div><strong>สำรองข้อมูล:</strong> กดปุ่ม <strong>"บันทึกไฟล์ .db"</strong> เก็บไว้ในแฟลชไดรฟ์หรือ Google Drive (หรือกดสำรองแบบข้อความ JSON ก็ได้)</div>
+            <div>
+              <strong>สำรองข้อมูล (ส่งออกเป็นไฟล์โดยตรง):</strong> เลือกกดปุ่มใดปุ่มหนึ่งเพื่อบันทึกไฟล์ลงแฟลชไดรฟ์หรือ Google Drive
+              <ul>
+                <li><strong>"ส่งออกไฟล์ฐานข้อมูล (.db) — แนะนำ"</strong>: บันทึกไฟล์ฐานข้อมูล SQLite ทั้งก้อน (เร็ว ครบถ้วน และเหมาะที่สุดสำหรับการย้ายเครื่อง)</li>
+                <li><strong>"ส่งออกไฟล์ชุดข้อมูล (.json)"</strong>: บันทึกข้อมูลทั้งหมดเป็นไฟล์ <code>.json</code> สำหรับเก็บสำรองอีกหนึ่งรูปแบบ</li>
+              </ul>
+            </div>
           </li>
           <li>
             <span class="step-num">2</span>
-            <div><strong>กู้คืนข้อมูล:</strong> กดปุ่ม <strong>"กู้คืนจากไฟล์ .db"</strong> (หรือวางข้อความ JSON) แล้วกดยืนยัน โปรแกรมจะกู้ข้อมูลกลับมาครบและพาไปหน้า Login ใหม่เพื่อให้ข้อมูลผู้ใช้อัปเดตตรงกัน</div>
+            <div>
+              <strong>กู้คืนข้อมูล (เลือกจากไฟล์โดยตรง):</strong> กดปุ่ม
+              <strong>"เลือกไฟล์กู้คืน (.db)"</strong> หรือ <strong>"เลือกไฟล์กู้คืน (.json)"</strong> เพื่อเลือกไฟล์สำรองจากเครื่อง
+              แล้วกดยืนยัน โปรแกรมจะกู้ข้อมูลกลับมาครบและพาไปหน้า Login ใหม่เพื่อให้ข้อมูลผู้ใช้อัปเดตตรงกัน
+            </div>
           </li>
         </ol>
       </section>
@@ -826,14 +856,16 @@
         <div class="faq-item">
           <div class="faq-q">ถาม: อัปโหลดรูปจากมือถือที่ไฟล์ใหญ่ๆ ได้ไหม?</div>
           <div>
-            <strong>ตอบ: ได้เลยครับ</strong> เลือกรูป <code>.jpg</code>, <code>.png</code> หรือ <code>.webp</code> ได้ทันที โปรแกรมจะย่อขนาดให้ไม่เกิน 500×500 px ให้อัตโนมัติโดยไม่ต้องแต่งรูปก่อน
+            <strong>ตอบ: ได้เลยครับ</strong> รองรับไฟล์ <code>.jpg</code>, <code>.png</code>, <code>.webp</code>, <code>.bmp</code> และ <code>.gif</code> โปรแกรมจะย่อขนาดให้ไม่เกิน 500×500 px ให้อัตโนมัติโดยไม่ต้องแต่งรูปก่อน
           </div>
         </div>
 
         <div class="faq-item">
-          <div class="faq-q">ถาม: ลืมรหัสผ่านของ Admin หรือ User ต้องทำอย่างไร?</div>
+          <div class="faq-q">ถาม: ลืมรหัสผ่านของ Admin หรือ User หรือทำไมไม่เห็นบัญชี <code>administrator</code> ในรายชื่อผู้ใช้?</div>
           <div>
-            <strong>ตอบ:</strong> ให้ผู้ดูแลระบบเข้าเมนู <strong>5. บัญชีผู้ใช้</strong> แล้วกดปุ่ม <strong>แก้รหัสผ่าน</strong> ให้ได้เลย (ถ้าลืมรหัส Admin หลัก สามารถใช้บัญชีฉุกเฉิน <code>administrator</code> / <code>administrator</code> เข้ามาตั้งรหัสใหม่ได้)
+            <strong>ตอบ:</strong> ให้ผู้ดูแลระบบเข้าเมนู <strong>5. บัญชีผู้ใช้</strong> แล้วกดปุ่ม <strong>แก้รหัสผ่าน</strong> ให้ได้เลย
+            สำหรับบัญชีฉุกเฉิน <code>administrator</code> (รหัสผ่านเริ่มต้น <code>administrator</code>) ระบบ<strong>ตั้งใจซ่อนไว้ไม่ให้แสดงในตารางรายชื่อผู้ใช้ปกติ</strong>เพื่อความปลอดภัย แต่สามารถใช้ล็อกอินเข้ามากู้คืนและรีเซ็ตรหัสผ่านให้ Admin หลักได้ตลอดเวลา
+            นอกจากนี้ ระบบยังบังคับให้ต้องมี <strong>บัญชี Admin ที่ใช้งานได้อย่างน้อย 1 บัญชีเสมอ</strong> จึงไม่สามารถลบหรือลดสิทธิ์ Admin คนสุดท้ายได้ครับ
           </div>
         </div>
       </section>

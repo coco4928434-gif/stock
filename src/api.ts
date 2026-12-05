@@ -3,6 +3,7 @@ import type {
   AuthStatus,
   DashboardStats,
   DbInfo,
+  Lang,
   LogsResponse,
   ProductDto,
   ProductsResponse,
@@ -13,12 +14,13 @@ import type {
   UserPublic,
 } from "./types";
 
-export function extractErrorMessage(err: unknown): string {
-  if (typeof err === "string") return err;
+export function extractErrorMessage(err: unknown, lang: Lang = "th"): string {
+  if (typeof err === "string" && err.trim()) return err;
   if (err && typeof err === "object" && "message" in err) {
-    return String((err as { message: unknown }).message);
+    const msg = String((err as { message: unknown }).message);
+    if (msg.trim()) return msg;
   }
-  return "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ";
+  return lang === "en" ? "An unknown error occurred" : "เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ";
 }
 
 export const api = {
@@ -100,21 +102,24 @@ export const api = {
     limit: number
   ) =>
     invoke<LogsResponse>("list_logs", { search, actionType, dateFrom, dateTo, limit }),
-  exportLogsXlsx: (destPath: string) =>
-    invoke<number>("export_logs_xlsx", { destPath }),
-  exportStockXlsx: (destPath: string) =>
-    invoke<number>("export_stock_xlsx", { destPath }),
+  exportLogsXlsx: (
+    destPath: string,
+    search: string,
+    actionType: string,
+    dateFrom: string,
+    dateTo: string
+  ) =>
+    invoke<number>("export_logs_xlsx", { destPath, search, actionType, dateFrom, dateTo }),
+  exportStockXlsx: (destPath: string, search: string, lowOnly: boolean) =>
+    invoke<number>("export_stock_xlsx", { destPath, search, lowOnly }),
 
   getDbInfo: () => invoke<DbInfo>("get_db_info"),
   backupDatabase: (destPath: string) =>
     invoke<void>("backup_database", { destPath }),
   restoreDatabaseFile: (srcPath: string) =>
     invoke<void>("restore_database_file", { srcPath }),
-  exportBackupJson: () => invoke<string>("export_backup_json"),
   exportBackupJsonFile: (destPath: string) =>
     invoke<void>("export_backup_json_file", { destPath }),
-  restoreBackupJson: (rawJson: string) =>
-    invoke<[number, number]>("restore_backup_json", { rawJson }),
   restoreBackupJsonFile: (srcPath: string) =>
     invoke<[number, number]>("restore_backup_json_file", { srcPath }),
   openDbFolder: () => invoke<void>("open_db_folder"),

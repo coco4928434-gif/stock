@@ -5,21 +5,19 @@ pub mod image_proc;
 pub mod models;
 pub mod ntp;
 
-use std::sync::Mutex;
+use std::sync::Arc;
 use tauri::{Manager, RunEvent};
 
-use crate::commands::AppState;
+use crate::commands::{AppState, ManagedState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let db_path = db::resolve_portable_db_path().expect("failed to resolve portable database path");
-    let conn = db::open_and_init_db(&db_path).expect("failed to initialize portable SQLite database");
+    let db_path =
+        db::resolve_portable_db_path().expect("failed to resolve portable database path");
+    let conn =
+        db::open_and_init_db(&db_path).expect("failed to initialize portable SQLite database");
 
-    let app_state = AppState {
-        db: Mutex::new(conn),
-        db_path,
-        current_user: Mutex::new(None),
-    };
+    let app_state = ManagedState(Arc::new(AppState::new(conn, db_path)));
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -51,19 +49,17 @@ pub fn run() {
             commands::get_db_info,
             commands::backup_database,
             commands::restore_database_file,
-            commands::export_backup_json,
             commands::export_backup_json_file,
-            commands::restore_backup_json,
             commands::restore_backup_json_file,
             commands::open_db_folder,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building StockFlow TH");
+        .expect("error while building StockFlow");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            let state = app_handle.state::<AppState>();
-            if let Ok(conn) = state.db.lock() {
+            let state = app_handle.state::<ManagedState>();
+            if let Ok(conn) = state.0.db.lock() {
                 let _ = db::checkpoint_wal(&conn);
             };
         }

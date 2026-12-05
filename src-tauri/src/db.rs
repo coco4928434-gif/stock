@@ -2,19 +2,34 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::image_proc::{blob_to_data_url, data_url_to_blob, normalize_product_image};
+use crate::image_proc::{
+    blob_to_data_url, data_url_to_blob_limited, normalize_product_image,
+};
 use crate::models::{
     BackupLogRecord, BackupProductRecord, BackupSnapshot, BackupUserRecord, DashboardStats, DbInfo,
     LogEntryDto, LogsResponse, ProductDto, ProductsResponse, StockActionResult, StockPageResponse,
-    TimeResult, UserPublic, MAX_ACTIVE_PRODUCTS, MAX_LOG_ROWS, NEAR_LOG_LIMIT,
+    TimeResult, UserPublic, MAX_ACTIVE_PRODUCTS, MAX_BACKUP_JSON_BYTES, MAX_LOG_ROWS,
+    MAX_PRODUCT_QUANTITY, MAX_RESTORE_IMAGE_BYTES, NEAR_LOG_LIMIT,
 };
 
+const MAX_STOCK_PAGE_SIZE: usize = 500;
+const MAX_LOGS_QUERY_LIMIT: usize = 10_000;
+const MAX_LOGIN_FAIL_USERNAME_CHARS: usize = 64;
+
+static DUMMY_PASSWORD_HASH: OnceLock<String> = OnceLock::new();
+
 pub fn resolve_portable_db_path() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("ไม่สามารถอ่านตำแหน่งไฟล์โปรแกรมได้: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("ไม่สามารถอ่านตำแหน่งไฟล์โปรแกรมได้: {e}"))?;
     let dir = exe
         .parent()
         .ok_or_else(|| "ไม่พบโฟลเดอร์ของไฟล์โปรแกรม".to_string())?;
@@ -27,20 +42,160 @@ pub fn resolve_portable_db_path() -> Result<PathBuf, String> {
     }
 }
 
+pub fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os: OsString = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn normalize_path_for_cmp(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            let parent_canon = if parent.as_os_str().is_empty() {
+                std::env::current_dir()
+                    .ok()
+                    .and_then(|d| std::fs::canonicalize(d).ok())
+                    .unwrap_or_else(|| parent.to_path_buf())
+            } else {
+                std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf())
+            };
+            parent_canon.join(name)
+        } else {
+            path.to_path_buf()
+        }
+    });
+
+    let s = resolved.to_string_lossy();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    #[cfg(target_os = "windows")]
+    {
+        stripped.replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        stripped.to_string()
+    }
+}
+
+pub fn ensure_not_active_db_path(target: &Path, active_db_path: &Path) -> Result<(), String> {
+    if active_db_path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let target_norm = normalize_path_for_cmp(target);
+    let db_norm = normalize_path_for_cmp(active_db_path);
+    let wal_norm = normalize_path_for_cmp(&append_path_suffix(active_db_path, "-wal"));
+    let shm_norm = normalize_path_for_cmp(&append_path_suffix(active_db_path, "-shm"));
+
+    if target_norm == db_norm || target_norm == wal_norm || target_norm == shm_norm {
+        return Err(
+            "ไม่อนุญาตให้เลือกไฟล์ฐานข้อมูลหลักที่กำลังใช้งานอยู่เป็นปลายทางหรือต้นทาง".to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_file_extension(path: &Path, expected_ext: &str) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != expected_ext.to_ascii_lowercase() {
+        return Err(format!(
+            "นามสกุลไฟล์ไม่ถูกต้อง กรุณาเลือกไฟล์นามสกุล .{expected_ext}"
+        ));
+    }
+    Ok(())
+}
+
+fn unique_temp_path_in_dir(dir: &Path, prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    dir.join(format!(".{prefix}_{pid}_{nanos}.tmp"))
+}
+
+pub fn write_file_atomically<F>(dest_path: &Path, write_fn: F) -> Result<(), String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let parent = match dest_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    if !parent.exists() {
+        std::fs::create_dir_all(&parent)
+            .map_err(|e| format!("ไม่สามารถสร้างโฟลเดอร์ปลายทางได้: {e}"))?;
+    }
+
+    let temp_path = unique_temp_path_in_dir(&parent, "stockflow_atomic");
+    let cleanup = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(append_path_suffix(p, "-wal"));
+        let _ = std::fs::remove_file(append_path_suffix(p, "-shm"));
+    };
+
+    if let Err(err) = write_fn(&temp_path) {
+        cleanup(&temp_path);
+        return Err(err);
+    }
+
+    if let Err(rename_err) = std::fs::rename(&temp_path, dest_path) {
+        if let Err(copy_err) = std::fs::copy(&temp_path, dest_path) {
+            cleanup(&temp_path);
+            return Err(format!(
+                "บันทึกไฟล์ปลายทางไม่สำเร็จ (rename: {rename_err}; copy: {copy_err})"
+            ));
+        }
+        cleanup(&temp_path);
+    } else {
+        let _ = std::fs::remove_file(append_path_suffix(&temp_path, "-wal"));
+        let _ = std::fs::remove_file(append_path_suffix(&temp_path, "-shm"));
+    }
+
+    Ok(())
+}
+
+fn escape_like_pattern(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push('%');
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('%');
+    out
+}
+
 pub fn open_and_init_db(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("ไม่สามารถสร้างโฟลเดอร์ฐานข้อมูลได้: {e}"))?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("ไม่สามารถสร้างโฟลเดอร์ฐานข้อมูลได้: {e}"))?;
+        }
     }
 
     let conn = Connection::open(db_path)
         .map_err(|e| format!("ไม่สามารถเปิดไฟล์ฐานข้อมูล SQLite ได้: {e}"))?;
+    conn.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| format!("ตั้งค่า busy_timeout ไม่สำเร็จ: {e}"))?;
 
     init_schema(&conn)?;
     Ok(conn)
 }
 
 fn table_has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, String> {
+    assert!(
+        matches!(table, "users" | "products" | "logs" | "app_meta"),
+        "unexpected table name: {table}"
+    );
     let sql = format!("PRAGMA table_info({table})");
     let mut stmt = conn
         .prepare(&sql)
@@ -57,10 +212,11 @@ fn table_has_column(conn: &Connection, table: &str, col: &str) -> Result<bool, S
 }
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
+    let _ = conn.busy_timeout(Duration::from_secs(5));
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
+        PRAGMA synchronous = FULL;
         PRAGMA foreign_keys = ON;
 
         CREATE TABLE IF NOT EXISTS users (
@@ -107,7 +263,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         );
 
         CREATE INDEX IF NOT EXISTS idx_products_active ON products(is_deleted, id);
-        CREATE INDEX IF NOT EXISTS idx_logs_order ON logs(id DESC);
+        DROP INDEX IF EXISTS idx_logs_order;
         CREATE INDEX IF NOT EXISTS idx_logs_action ON logs(action_type);
         ",
     )
@@ -158,8 +314,15 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
 }
 
 pub fn checkpoint_wal(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        .map_err(|e| format!("WAL checkpoint ล้มเหลว: {e}"))
+    let (busy, _log, _checkpointed): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(|e| format!("WAL checkpoint ล้มเหลว: {e}"))?;
+    if busy != 0 {
+        return Err("WAL checkpoint ไม่สมบูรณ์เนื่องจากฐานข้อมูลกำลังถูกใช้งาน".to_string());
+    }
+    Ok(())
 }
 
 fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
@@ -182,42 +345,100 @@ fn get_meta(conn: &Connection, key: &str) -> Result<Option<String>, String> {
     .map_err(|e| format!("อ่านค่าเมตาดาตาไม่สำเร็จ: {e}"))
 }
 
+pub fn record_backup_meta_and_log(
+    conn: &mut Connection,
+    actor_username: &str,
+    target_name: &str,
+    detail: &str,
+    time_info: &TimeResult,
+) -> Result<(), String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+    set_meta(&tx, "last_backup_at", &time_info.timestamp)?;
+    insert_log_tx(
+        &tx,
+        "BACKUP",
+        actor_username,
+        target_name,
+        None,
+        None,
+        detail,
+        time_info,
+        MAX_LOG_ROWS,
+    )?;
+    tx.commit()
+        .map_err(|e| format!("บันทึกประวัติการสำรองข้อมูลไม่สำเร็จ: {e}"))
+}
+
 pub fn backup_database(
     conn: &mut Connection,
+    active_db_path: &Path,
     actor_username: &str,
     dest_path: &Path,
     time_info: &TimeResult,
 ) -> Result<(), String> {
-    set_meta(conn, "last_backup_at", &time_info.timestamp)?;
-    record_simple_log(
+    ensure_not_active_db_path(dest_path, active_db_path)?;
+    checkpoint_wal(conn)?;
+
+    write_file_atomically(dest_path, |temp_path| {
+        let mut dst = Connection::open(temp_path)
+            .map_err(|e| format!("ไม่สามารถสร้างไฟล์สำรองข้อมูลได้: {e}"))?;
+        {
+            let backup = rusqlite::backup::Backup::new(conn, &mut dst)
+                .map_err(|e| format!("เริ่มต้นการสำรองข้อมูลไม่สำเร็จ: {e}"))?;
+            backup
+                .run_to_completion(100, Duration::from_millis(10), None)
+                .map_err(|e| format!("คัดลอกข้อมูลสำรองไม่สำเร็จ: {e}"))?;
+        }
+        dst.execute_batch("PRAGMA journal_mode = DELETE;")
+            .map_err(|e| format!("ตั้งค่า journal_mode ของไฟล์สำรองไม่สำเร็จ: {e}"))?;
+        drop(dst);
+        Ok(())
+    })?;
+
+    // Only update last_backup_at and record BACKUP log AFTER the backup file is safely created
+    record_backup_meta_and_log(
         conn,
-        "BACKUP",
         actor_username,
         "stockflow.db",
         "สำรองฐานข้อมูลเป็นไฟล์ .db",
         time_info,
     )?;
     checkpoint_wal(conn)?;
-    let mut dst = Connection::open(dest_path)
-        .map_err(|e| format!("ไม่สามารถสร้างไฟล์สำรองข้อมูลได้: {e}"))?;
-    let backup = rusqlite::backup::Backup::new(conn, &mut dst)
-        .map_err(|e| format!("เริ่มต้นการสำรองข้อมูลไม่สำเร็จ: {e}"))?;
-    backup
-        .run_to_completion(100, std::time::Duration::from_millis(10), None)
-        .map_err(|e| format!("คัดลอกข้อมูลสำรองไม่สำเร็จ: {e}"))?;
     Ok(())
 }
 
-pub fn restore_database_from_file(
-    conn: &mut Connection,
-    actor_username: &str,
-    src_path: &Path,
-    time_info: &TimeResult,
-) -> Result<(), String> {
-    let src = Connection::open(src_path)
-        .map_err(|e| format!("ไม่สามารถเปิดไฟล์สำรองฐานข้อมูลได้: {e}"))?;
+fn validate_restore_source_db(src: &Connection) -> Result<(), String> {
+    // 1. Run PRAGMA integrity_check and require strictly single "ok"
+    let mut stmt = src
+        .prepare("PRAGMA integrity_check")
+        .map_err(|e| format!("ไม่สามารถตรวจสอบความสมบูรณ์ของไฟล์ฐานข้อมูลได้: {e}"))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("อ่านผลตรวจสอบความสมบูรณ์ฐานข้อมูลไม่สำเร็จ: {e}"))?;
+    let mut results = Vec::new();
+    for r in rows {
+        results.push(r.map_err(|e| format!("อ่านผลตรวจสอบความสมบูรณ์ไม่สำเร็จ: {e}"))?);
+    }
+    if results.len() != 1 || !results[0].eq_ignore_ascii_case("ok") {
+        return Err("ไฟล์ฐานข้อมูลสำรองเสียหายหรือไม่ผ่านการตรวจสอบความสมบูรณ์ (integrity_check)".to_string());
+    }
+    drop(stmt);
 
-    // Validate expected tables exist
+    // 2. Reject any trigger or view in sqlite_master
+    let dangerous_count: i64 = src
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("ตรวจสอบโครงสร้าง sqlite_master ไม่สำเร็จ: {e}"))?;
+    if dangerous_count > 0 {
+        return Err("ปฏิเสธไฟล์ฐานข้อมูลที่มี trigger หรือ view แปลกปลอม".to_string());
+    }
+
+    // 3. Verify expected core tables exist
     let has_tables: bool = src
         .query_row(
             "SELECT COUNT(*) = 3 FROM sqlite_master WHERE type='table' AND name IN ('users','products','logs')",
@@ -226,32 +447,120 @@ pub fn restore_database_from_file(
         )
         .unwrap_or(false);
     if !has_tables {
-        return Err("ไฟล์ฐานข้อมูลที่เลือกไม่ใช่ไฟล์สำรองของ StockFlow TH".to_string());
+        return Err("ไฟล์ฐานข้อมูลที่เลือกไม่ใช่ไฟล์สำรองของ StockFlow".to_string());
     }
 
-    {
-        let backup = rusqlite::backup::Backup::new(&src, conn)
-            .map_err(|e| format!("เริ่มต้นการกู้คืนฐานข้อมูลไม่สำเร็จ: {e}"))?;
-        backup
-            .run_to_completion(100, std::time::Duration::from_millis(10), None)
-            .map_err(|e| format!("กู้คืนฐานข้อมูลไม่สำเร็จ: {e}"))?;
-    }
-
-    init_schema(conn)?;
-    ensure_locked_administrator(conn, &time_info.timestamp)?;
-    record_simple_log(
-        conn,
-        "RESTORE",
-        actor_username,
-        "stockflow.db",
-        "กู้คืนฐานข้อมูลจากไฟล์ .db",
-        time_info,
-    )?;
-    checkpoint_wal(conn)?;
     Ok(())
 }
 
-fn hash_password(password: &str) -> Result<String, String> {
+pub fn restore_database_from_file_with_hash(
+    conn: &mut Connection,
+    active_db_path: &Path,
+    actor_username: &str,
+    src_path: &Path,
+    locked_admin_hash: &str,
+    time_info: &TimeResult,
+) -> Result<(), String> {
+    ensure_not_active_db_path(src_path, active_db_path)?;
+
+    let src = Connection::open_with_flags(src_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("ไม่สามารถเปิดไฟล์สำรองฐานข้อมูลได้: {e}"))?;
+
+    validate_restore_source_db(&src)?;
+
+    // Take a temp safety backup of the current live DB before overwriting
+    let safety_dir = std::env::temp_dir();
+    let safety_path = unique_temp_path_in_dir(&safety_dir, "stockflow_safety_rollback");
+    {
+        let mut safety_dst = Connection::open(&safety_path)
+            .map_err(|e| format!("ไม่สามารถสร้างจุดสำรองความปลอดภัยก่อนกู้คืนได้: {e}"))?;
+        {
+            let backup = rusqlite::backup::Backup::new(conn, &mut safety_dst)
+                .map_err(|e| format!("เริ่มต้นจุดสำรองความปลอดภัยไม่สำเร็จ: {e}"))?;
+            backup
+                .run_to_completion(100, Duration::from_millis(10), None)
+                .map_err(|e| format!("บันทึกจุดสำรองความปลอดภัยไม่สำเร็จ: {e}"))?;
+        }
+        let _ = safety_dst.execute_batch("PRAGMA journal_mode = DELETE;");
+    }
+
+    let cleanup_safety = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(append_path_suffix(p, "-wal"));
+        let _ = std::fs::remove_file(append_path_suffix(p, "-shm"));
+    };
+
+    let apply_result: Result<(), String> = (|| {
+        {
+            let backup = rusqlite::backup::Backup::new(&src, conn)
+                .map_err(|e| format!("เริ่มต้นการกู้คืนฐานข้อมูลไม่สำเร็จ: {e}"))?;
+            backup
+                .run_to_completion(100, Duration::from_millis(10), None)
+                .map_err(|e| format!("กู้คืนฐานข้อมูลไม่สำเร็จ: {e}"))?;
+        }
+
+        init_schema(conn)?;
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("เปิด Transaction หลังการกู้คืนไม่สำเร็จ: {e}"))?;
+        ensure_locked_administrator_with_hash(&tx, locked_admin_hash, &time_info.timestamp)?;
+        insert_log_tx(
+            &tx,
+            "RESTORE",
+            actor_username,
+            "stockflow.db",
+            None,
+            None,
+            "กู้คืนฐานข้อมูลจากไฟล์ .db",
+            time_info,
+            MAX_LOG_ROWS,
+        )?;
+        tx.commit()
+            .map_err(|e| format!("ยืนยันการกู้คืนฐานข้อมูลไม่สำเร็จ: {e}"))?;
+
+        checkpoint_wal(conn)?;
+        Ok(())
+    })();
+
+    if let Err(err) = apply_result {
+        // Roll back active connection from the safety backup
+        if let Ok(safety_src) =
+            Connection::open_with_flags(&safety_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        {
+            if let Ok(rollback) = rusqlite::backup::Backup::new(&safety_src, conn) {
+                let _ = rollback.run_to_completion(100, Duration::from_millis(10), None);
+            }
+            let _ = init_schema(conn);
+            let _ = checkpoint_wal(conn);
+        }
+        cleanup_safety(&safety_path);
+        return Err(err);
+    }
+
+    cleanup_safety(&safety_path);
+    Ok(())
+}
+
+pub fn restore_database_from_file(
+    conn: &mut Connection,
+    active_db_path: &Path,
+    actor_username: &str,
+    src_path: &Path,
+    time_info: &TimeResult,
+) -> Result<(), String> {
+    let locked_admin_hash = hash_password("administrator")?;
+    restore_database_from_file_with_hash(
+        conn,
+        active_db_path,
+        actor_username,
+        src_path,
+        &locked_admin_hash,
+        time_info,
+    )
+}
+
+pub fn hash_password(password: &str) -> Result<String, String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -259,7 +568,7 @@ fn hash_password(password: &str) -> Result<String, String> {
         .map_err(|e| format!("เข้ารหัสรหัสผ่านไม่สำเร็จ: {e}"))
 }
 
-fn verify_password(password: &str, hash: &str) -> bool {
+pub fn verify_password(password: &str, hash: &str) -> bool {
     let parsed = match PasswordHash::new(hash) {
         Ok(p) => p,
         Err(_) => return false,
@@ -267,6 +576,22 @@ fn verify_password(password: &str, hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+pub fn verify_dummy_password(password: &str) {
+    let dummy_hash = DUMMY_PASSWORD_HASH.get_or_init(|| {
+        hash_password("stockflow-th-dummy-timing-guard")
+            .unwrap_or_else(|_| "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string())
+    });
+    let _ = verify_password(password, dummy_hash);
+}
+
+pub fn truncate_username_for_log(username: &str) -> String {
+    let trimmed = username.trim();
+    if trimmed.is_empty() {
+        return "unknown".to_string();
+    }
+    trimmed.chars().take(MAX_LOGIN_FAIL_USERNAME_CHARS).collect()
 }
 
 fn insert_log_tx(
@@ -296,11 +621,28 @@ fn insert_log_tx(
     )
     .map_err(|e| format!("บันทึก LOG ไม่สำเร็จ: {e}"))?;
 
-    tx.execute(
-        "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY id DESC LIMIT -1 OFFSET ?1)",
-        params![max_logs as i64],
-    )
-    .map_err(|e| format!("จัดการ Rolling LOG ไม่สำเร็จ: {e}"))?;
+    // Fast O(1) span check before scanning COUNT(*)
+    let span: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(id) - MIN(id) + 1, 0) FROM logs",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("ตรวจสอบช่วง Rolling LOG ไม่สำเร็จ: {e}"))?;
+
+    if span > max_logs as i64 {
+        let exact_count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0))
+            .map_err(|e| format!("นับจำนวน LOG ไม่สำเร็จ: {e}"))?;
+        if exact_count > max_logs as i64 {
+            let excess = exact_count - max_logs as i64;
+            tx.execute(
+                "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY id ASC LIMIT ?1)",
+                params![excess],
+            )
+            .map_err(|e| format!("จัดการ Rolling LOG ไม่สำเร็จ: {e}"))?;
+        }
+    }
 
     Ok(())
 }
@@ -314,7 +656,7 @@ pub fn record_simple_log(
     time_info: &TimeResult,
 ) -> Result<(), String> {
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
     insert_log_tx(
         &tx,
@@ -342,7 +684,21 @@ pub fn non_locked_user_count(conn: &Connection) -> Result<usize, String> {
     Ok(count as usize)
 }
 
-pub fn ensure_locked_administrator(conn: &Connection, timestamp: &str) -> Result<(), String> {
+pub fn verify_user_session(conn: &Connection, user_id: i64) -> Result<Option<(String, bool)>, String> {
+    conn.query_row(
+        "SELECT role, is_active FROM users WHERE id = ?1",
+        params![user_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0)),
+    )
+    .optional()
+    .map_err(|e| format!("ตรวจสอบสถานะผู้ใช้ในฐานข้อมูลไม่สำเร็จ: {e}"))
+}
+
+pub fn ensure_locked_administrator_with_hash(
+    conn: &Connection,
+    password_hash: &str,
+    timestamp: &str,
+) -> Result<(), String> {
     let exists: Option<(i64, i64)> = conn
         .query_row(
             "SELECT id, is_locked FROM users WHERE LOWER(username) = 'administrator'",
@@ -352,12 +708,11 @@ pub fn ensure_locked_administrator(conn: &Connection, timestamp: &str) -> Result
         .optional()
         .map_err(|e| format!("ตรวจสอบบัญชี administrator ไม่สำเร็จ: {e}"))?;
 
-    let hash = hash_password("administrator")?;
     match exists {
         Some((id, _)) => {
             conn.execute(
                 "UPDATE users SET username = 'administrator', password_hash = ?1, role = 'admin', is_active = 1, is_locked = 1, updated_at = ?2 WHERE id = ?3",
-                params![hash, timestamp, id],
+                params![password_hash, timestamp, id],
             )
             .map_err(|e| format!("อัปเดตบัญชี administrator ไม่สำเร็จ: {e}"))?;
         }
@@ -365,7 +720,7 @@ pub fn ensure_locked_administrator(conn: &Connection, timestamp: &str) -> Result
             conn.execute(
                 "INSERT INTO users (username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at)
                  VALUES ('administrator', ?1, 'admin', 1, 1, NULL, ?2, ?2)",
-                params![hash, timestamp],
+                params![password_hash, timestamp],
             )
             .map_err(|e| format!("สร้างบัญชี administrator ไม่สำเร็จ: {e}"))?;
         }
@@ -373,12 +728,12 @@ pub fn ensure_locked_administrator(conn: &Connection, timestamp: &str) -> Result
     Ok(())
 }
 
-pub fn setup_initial_admin(
-    conn: &mut Connection,
-    username: &str,
-    password: &str,
-    time_info: &TimeResult,
-) -> Result<UserPublic, String> {
+pub fn ensure_locked_administrator(conn: &Connection, timestamp: &str) -> Result<(), String> {
+    let hash = hash_password("administrator")?;
+    ensure_locked_administrator_with_hash(conn, &hash, timestamp)
+}
+
+pub fn validate_initial_admin_input(username: &str, password: &str) -> Result<String, String> {
     let username = username.trim();
     if username.is_empty() {
         return Err("กรุณากรอก Username".to_string());
@@ -389,23 +744,34 @@ pub fn setup_initial_admin(
     if password.trim().is_empty() {
         return Err("กรุณากรอก Password".to_string());
     }
-    if non_locked_user_count(conn)? > 0 {
+    Ok(username.to_string())
+}
+
+pub fn setup_initial_admin_with_hashes(
+    conn: &mut Connection,
+    username: &str,
+    password_hash: &str,
+    locked_admin_hash: &str,
+    time_info: &TimeResult,
+) -> Result<UserPublic, String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    if non_locked_user_count(&tx)? > 0 {
         return Err("ระบบถูกตั้งค่าผู้ดูแลระบบเริ่มต้นไปแล้ว".to_string());
     }
-
-    let hash = hash_password(password)?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     tx.execute(
         "INSERT INTO users (username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at)
          VALUES (?1, ?2, 'admin', 1, 0, NULL, ?3, ?3)",
-        params![username, hash, time_info.timestamp],
+        params![username, password_hash, time_info.timestamp],
     )
     .map_err(|e| format!("สร้างบัญชีผู้ดูแลระบบไม่สำเร็จ: {e}"))?;
 
     let user_id = tx.last_insert_rowid();
+
+    ensure_locked_administrator_with_hash(&tx, locked_admin_hash, &time_info.timestamp)?;
 
     insert_log_tx(
         &tx,
@@ -422,8 +788,6 @@ pub fn setup_initial_admin(
     tx.commit()
         .map_err(|e| format!("บันทึกข้อมูลไม่สำเร็จ: {e}"))?;
 
-    ensure_locked_administrator(conn, &time_info.timestamp)?;
-
     Ok(UserPublic {
         id: user_id,
         username: username.to_string(),
@@ -436,58 +800,85 @@ pub fn setup_initial_admin(
     })
 }
 
+pub fn setup_initial_admin(
+    conn: &mut Connection,
+    username: &str,
+    password: &str,
+    time_info: &TimeResult,
+) -> Result<UserPublic, String> {
+    let clean_username = validate_initial_admin_input(username, password)?;
+    let hash = hash_password(password)?;
+    let locked_admin_hash = hash_password("administrator")?;
+    setup_initial_admin_with_hashes(conn, &clean_username, &hash, &locked_admin_hash, time_info)
+}
+
+pub struct AuthCandidate {
+    pub user: UserPublic,
+    pub password_hash: String,
+}
+
+pub fn find_auth_candidate(conn: &Connection, username: &str) -> Result<Option<AuthCandidate>, String> {
+    let username = username.trim();
+    conn.query_row(
+        "SELECT id, username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at
+         FROM users WHERE LOWER(username) = LOWER(?1)",
+        params![username],
+        |r| {
+            let avatar_blob: Option<Vec<u8>> = r.get(6)?;
+            Ok(AuthCandidate {
+                user: UserPublic {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    role: r.get(3)?,
+                    is_active: r.get::<_, i64>(4)? != 0,
+                    is_locked: r.get::<_, i64>(5)? != 0,
+                    avatar_data_url: avatar_blob.as_deref().map(blob_to_data_url),
+                    created_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                },
+                password_hash: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| format!("ตรวจสอบผู้ใช้ไม่สำเร็จ: {e}"))
+}
+
 pub fn authenticate_user(
     conn: &mut Connection,
     username: &str,
     password: &str,
     time_info: &TimeResult,
 ) -> Result<UserPublic, String> {
-    let username = username.trim();
-    let row: Option<(i64, String, String, String, i64, i64, Option<Vec<u8>>, String, String)> = conn
-        .query_row(
-            "SELECT id, username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at
-             FROM users WHERE LOWER(username) = LOWER(?1)",
-            params![username],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|e| format!("ตรวจสอบผู้ใช้ไม่สำเร็จ: {e}"))?;
+    let candidate = find_auth_candidate(conn, username)?;
 
-    let Some((id, db_username, hash, role, is_active, is_locked, avatar_blob, created_at, updated_at)) = row else {
+    let Some(candidate) = candidate else {
+        verify_dummy_password(password);
+        let safe_name = truncate_username_for_log(username);
         let _ = record_simple_log(
             conn,
             "LOGIN_FAILED",
-            if username.is_empty() { "unknown" } else { username },
-            username,
-            &format!("พยายามเข้าสู่ระบบด้วยชื่อ \"{username}\""),
+            &safe_name,
+            &safe_name,
+            &format!("พยายามเข้าสู่ระบบด้วยชื่อ \"{safe_name}\""),
             time_info,
         );
         return Err("Username หรือ Password ไม่ถูกต้อง".to_string());
     };
 
-    if is_active == 0 {
+    if !candidate.user.is_active {
+        verify_dummy_password(password);
         return Err("บัญชีผู้ใช้นี้ถูกปิดการใช้งาน".to_string());
     }
 
-    if !verify_password(password, &hash) {
+    if !verify_password(password, &candidate.password_hash) {
+        let safe_name = truncate_username_for_log(&candidate.user.username);
         let _ = record_simple_log(
             conn,
             "LOGIN_FAILED",
-            &db_username,
-            &db_username,
-            &format!("รหัสผ่านไม่ถูกต้องสำหรับ \"{db_username}\""),
+            &safe_name,
+            &safe_name,
+            &format!("รหัสผ่านไม่ถูกต้องสำหรับ \"{safe_name}\""),
             time_info,
         );
         return Err("Username หรือ Password ไม่ถูกต้อง".to_string());
@@ -496,22 +887,13 @@ pub fn authenticate_user(
     let _ = record_simple_log(
         conn,
         "LOGIN",
-        &db_username,
-        &db_username,
-        &format!("เข้าสู่ระบบ (สิทธิ์: {role})"),
+        &candidate.user.username,
+        &candidate.user.username,
+        &format!("เข้าสู่ระบบ (สิทธิ์: {})", candidate.user.role),
         time_info,
     );
 
-    Ok(UserPublic {
-        id,
-        username: db_username,
-        role,
-        is_active: is_active != 0,
-        is_locked: is_locked != 0,
-        avatar_data_url: avatar_blob.as_deref().map(blob_to_data_url),
-        created_at,
-        updated_at,
-    })
+    Ok(candidate.user)
 }
 
 fn map_user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserPublic> {
@@ -528,11 +910,12 @@ fn map_user_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserPublic> {
     })
 }
 
+/// Lists all normal users (hiding the locked master recovery account `is_locked = 1`).
 pub fn list_users(conn: &Connection) -> Result<Vec<UserPublic>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, username, role, is_active, is_locked, avatar_blob, created_at, updated_at
-             FROM users ORDER BY is_locked DESC, id ASC",
+             FROM users WHERE is_locked = 0 ORDER BY id ASC",
         )
         .map_err(|e| format!("เตรียมคำสั่งอ่านรายชื่อผู้ใช้ไม่สำเร็จ: {e}"))?;
 
@@ -547,18 +930,13 @@ pub fn list_users(conn: &Connection) -> Result<Vec<UserPublic>, String> {
     Ok(users)
 }
 
-pub fn add_user(
-    conn: &mut Connection,
-    actor_username: &str,
-    username: &str,
-    password: &str,
-    role: &str,
-    avatar_bytes: Option<&[u8]>,
-    time_info: &TimeResult,
-) -> Result<UserPublic, String> {
+pub fn validate_add_user_input(username: &str, password: &str, role: &str) -> Result<String, String> {
     let username = username.trim();
     if username.is_empty() {
         return Err("กรุณากรอก Username".to_string());
+    }
+    if username.eq_ignore_ascii_case("administrator") {
+        return Err("ชื่อ administrator ถูกสงวนไว้สำหรับบัญชีระบบ กรุณาใช้ชื่ออื่น".to_string());
     }
     if password.trim().is_empty() {
         return Err("กรุณากรอก Password".to_string());
@@ -566,8 +944,23 @@ pub fn add_user(
     if role != "admin" && role != "user" {
         return Err("สิทธิ์ต้องเป็น admin หรือ user เท่านั้น".to_string());
     }
+    Ok(username.to_string())
+}
 
-    let exists: bool = conn
+pub fn add_user_prepared(
+    conn: &mut Connection,
+    actor_username: &str,
+    username: &str,
+    password_hash: &str,
+    role: &str,
+    processed_avatar: Option<Vec<u8>>,
+    time_info: &TimeResult,
+) -> Result<UserPublic, String> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    let exists: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(username) = LOWER(?1))",
             params![username],
@@ -578,20 +971,10 @@ pub fn add_user(
         return Err(format!("มีชื่อผู้ใช้ \"{username}\" อยู่ในระบบแล้ว"));
     }
 
-    let processed_avatar = match avatar_bytes {
-        Some(bytes) if !bytes.is_empty() => Some(normalize_product_image(bytes)?),
-        _ => None,
-    };
-
-    let hash = hash_password(password)?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
-
     tx.execute(
         "INSERT INTO users (username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at)
          VALUES (?1, ?2, ?3, 1, 0, ?4, ?5, ?5)",
-        params![username, hash, role, processed_avatar, time_info.timestamp],
+        params![username, password_hash, role, processed_avatar, time_info.timestamp],
     )
     .map_err(|e| format!("เพิ่มบัญชีผู้ใช้ไม่สำเร็จ: {e}"))?;
 
@@ -623,18 +1006,44 @@ pub fn add_user(
     })
 }
 
-pub fn change_user_password(
+pub fn add_user(
+    conn: &mut Connection,
+    actor_username: &str,
+    username: &str,
+    password: &str,
+    role: &str,
+    avatar_bytes: Option<&[u8]>,
+    time_info: &TimeResult,
+) -> Result<UserPublic, String> {
+    let clean_username = validate_add_user_input(username, password, role)?;
+    let processed_avatar = match avatar_bytes {
+        Some(bytes) if !bytes.is_empty() => Some(normalize_product_image(bytes)?),
+        _ => None,
+    };
+    let hash = hash_password(password)?;
+    add_user_prepared(
+        conn,
+        actor_username,
+        &clean_username,
+        &hash,
+        role,
+        processed_avatar,
+        time_info,
+    )
+}
+
+pub fn change_user_password_prepared(
     conn: &mut Connection,
     actor_username: &str,
     user_id: i64,
-    new_password: &str,
+    password_hash: &str,
     time_info: &TimeResult,
 ) -> Result<(), String> {
-    if new_password.trim().is_empty() {
-        return Err("รหัสผ่านใหม่ต้องไม่เป็นค่าว่าง".to_string());
-    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
-    let row: Option<(String, i64)> = conn
+    let row: Option<(String, i64)> = tx
         .query_row(
             "SELECT username, is_locked FROM users WHERE id = ?1",
             params![user_id],
@@ -649,14 +1058,9 @@ pub fn change_user_password(
         return Err("บัญชี administrator ถูกล็อกรหัสผ่านถาวร".to_string());
     }
 
-    let hash = hash_password(new_password)?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
-
     tx.execute(
         "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
-        params![hash, time_info.timestamp, user_id],
+        params![password_hash, time_info.timestamp, user_id],
     )
     .map_err(|e| format!("อัปเดตรหัสผ่านไม่สำเร็จ: {e}"))?;
 
@@ -678,6 +1082,20 @@ pub fn change_user_password(
     Ok(())
 }
 
+pub fn change_user_password(
+    conn: &mut Connection,
+    actor_username: &str,
+    user_id: i64,
+    new_password: &str,
+    time_info: &TimeResult,
+) -> Result<(), String> {
+    if new_password.trim().is_empty() {
+        return Err("รหัสผ่านใหม่ต้องไม่เป็นค่าว่าง".to_string());
+    }
+    let hash = hash_password(new_password)?;
+    change_user_password_prepared(conn, actor_username, user_id, &hash, time_info)
+}
+
 pub fn change_user_role(
     conn: &mut Connection,
     actor: &UserPublic,
@@ -693,7 +1111,11 @@ pub fn change_user_role(
         return Err("ไม่สามารถลดสิทธิ์บัญชี Admin ของตัวเองที่กำลังใช้งานอยู่ได้".to_string());
     }
 
-    let row: Option<(String, String, i64)> = conn
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    let row: Option<(String, String, i64)> = tx
         .query_row(
             "SELECT username, role, is_locked FROM users WHERE id = ?1",
             params![user_id],
@@ -714,21 +1136,17 @@ pub fn change_user_role(
     }
 
     if current_role == "admin" && new_role != "admin" {
-        let admin_count: i64 = conn
+        let remaining_admins: i64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND is_locked = 0",
-                [],
+                "SELECT COUNT(*) FROM users WHERE is_locked = 0 AND is_active = 1 AND role = 'admin' AND id != ?1",
+                params![user_id],
                 |r| r.get(0),
             )
             .map_err(|e| format!("ตรวจสอบจำนวน Admin ไม่สำเร็จ: {e}"))?;
-        if admin_count <= 1 {
+        if remaining_admins < 1 {
             return Err("ต้องมีบัญชี Admin ใช้งานทั่วไปอย่างน้อย 1 บัญชีในระบบ".to_string());
         }
     }
-
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     tx.execute(
         "UPDATE users SET role = ?1, updated_at = ?2 WHERE id = ?3",
@@ -754,14 +1172,20 @@ pub fn change_user_role(
     Ok(())
 }
 
-pub fn change_user_avatar(
+pub fn change_user_avatar_prepared(
     conn: &mut Connection,
     actor_username: &str,
     user_id: i64,
-    avatar_bytes: &[u8],
+    processed_avatar: Vec<u8>,
     time_info: &TimeResult,
 ) -> Result<String, String> {
-    let target_username: Option<String> = conn
+    let data_url = blob_to_data_url(&processed_avatar);
+
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    let target_username: Option<String> = tx
         .query_row(
             "SELECT username FROM users WHERE id = ?1",
             params![user_id],
@@ -773,16 +1197,9 @@ pub fn change_user_avatar(
     let target_username =
         target_username.ok_or_else(|| "ไม่พบบัญชีผู้ใช้ที่ต้องการแก้ไข".to_string())?;
 
-    let processed = normalize_product_image(avatar_bytes)?;
-    let data_url = blob_to_data_url(&processed);
-
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
-
     tx.execute(
         "UPDATE users SET avatar_blob = ?1, updated_at = ?2 WHERE id = ?3",
-        params![processed, time_info.timestamp, user_id],
+        params![processed_avatar, time_info.timestamp, user_id],
     )
     .map_err(|e| format!("บันทึกรูปโปรไฟล์ไม่สำเร็จ: {e}"))?;
 
@@ -804,6 +1221,17 @@ pub fn change_user_avatar(
     Ok(data_url)
 }
 
+pub fn change_user_avatar(
+    conn: &mut Connection,
+    actor_username: &str,
+    user_id: i64,
+    avatar_bytes: &[u8],
+    time_info: &TimeResult,
+) -> Result<String, String> {
+    let processed = normalize_product_image(avatar_bytes)?;
+    change_user_avatar_prepared(conn, actor_username, user_id, processed, time_info)
+}
+
 pub fn delete_user(
     conn: &mut Connection,
     actor: &UserPublic,
@@ -814,7 +1242,11 @@ pub fn delete_user(
         return Err("ไม่สามารถลบบัญชีที่กำลังใช้งานอยู่ได้".to_string());
     }
 
-    let row: Option<(String, String, i64)> = conn
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    let row: Option<(String, String, i64)> = tx
         .query_row(
             "SELECT username, role, is_locked FROM users WHERE id = ?1",
             params![user_id],
@@ -831,21 +1263,19 @@ pub fn delete_user(
     }
 
     if role == "admin" {
-        let admin_count: i64 = conn
+        let remaining_admins: i64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND is_locked = 0",
-                [],
+                "SELECT COUNT(*) FROM users WHERE is_locked = 0 AND is_active = 1 AND role = 'admin' AND id != ?1",
+                params![user_id],
                 |r| r.get(0),
             )
             .map_err(|e| format!("ตรวจสอบจำนวน Admin ไม่สำเร็จ: {e}"))?;
-        if admin_count <= 1 {
-            return Err("ไม่สามารถลบได้: ต้องมีบัญชี Admin ใช้งานทั่วไปอย่างน้อย 1 บัญชี".to_string());
+        if remaining_admins < 1 {
+            return Err(
+                "ไม่สามารถลบได้: ต้องมีบัญชี Admin ใช้งานทั่วไปอย่างน้อย 1 บัญชี".to_string(),
+            );
         }
     }
-
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     tx.execute("DELETE FROM users WHERE id = ?1", params![user_id])
         .map_err(|e| format!("ลบบัญชีผู้ใช้ไม่สำเร็จ: {e}"))?;
@@ -884,8 +1314,26 @@ fn map_product_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductDto> {
     })
 }
 
+fn map_product_export_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProductDto> {
+    Ok(ProductDto {
+        id: row.get(0)?,
+        item_code: row.get(1)?,
+        name: row.get(2)?,
+        description: row.get(3)?,
+        unit: row.get(4)?,
+        min_qty: row.get(5)?,
+        image_data_url: None,
+        quantity: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
 const PRODUCT_SELECT_COLS: &str =
     "id, item_code, name, description, unit, image_blob, min_qty, quantity, created_at, updated_at";
+
+const PRODUCT_EXPORT_COLS: &str =
+    "id, item_code, name, description, unit, min_qty, quantity, created_at, updated_at";
 
 pub fn list_products(conn: &Connection) -> Result<ProductsResponse, String> {
     let sql = format!(
@@ -904,11 +1352,63 @@ pub fn list_products(conn: &Connection) -> Result<ProductsResponse, String> {
         items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
     }
     let active_count = items.len();
+    let next_item_code = generate_next_item_code(conn)?;
     Ok(ProductsResponse {
         items,
         active_count,
         max_limit: MAX_ACTIVE_PRODUCTS,
+        next_item_code,
     })
+}
+
+pub fn list_products_for_export(
+    conn: &Connection,
+    search: &str,
+    low_only: bool,
+) -> Result<Vec<ProductDto>, String> {
+    let search_trimmed = search.trim();
+    let low_clause = if low_only {
+        " AND quantity < min_qty"
+    } else {
+        ""
+    };
+
+    let mut items = Vec::new();
+    if search_trimmed.is_empty() {
+        let sql = format!(
+            "SELECT {PRODUCT_EXPORT_COLS} FROM products
+             WHERE is_deleted = 0{low_clause}
+             ORDER BY id ASC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("เตรียมคำสั่งส่งออกรายการของไม่สำเร็จ: {e}"))?;
+        let rows = stmt
+            .query_map([], map_product_export_row)
+            .map_err(|e| format!("อ่านรายการของเพื่อส่งออกไม่สำเร็จ: {e}"))?;
+        for r in rows {
+            items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
+        }
+    } else {
+        let pattern = escape_like_pattern(search_trimmed);
+        let sql = format!(
+            "SELECT {PRODUCT_EXPORT_COLS} FROM products
+             WHERE is_deleted = 0{low_clause}
+               AND (name LIKE ?1 ESCAPE '\\' OR item_code LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\')
+             ORDER BY id ASC"
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("เตรียมคำสั่งส่งออกรายการของไม่สำเร็จ: {e}"))?;
+        let rows = stmt
+            .query_map(params![pattern], map_product_export_row)
+            .map_err(|e| format!("อ่านรายการของเพื่อส่งออกไม่สำเร็จ: {e}"))?;
+        for r in rows {
+            items.push(r.map_err(|e| format!("แปลงข้อมูลของใช้ไม่สำเร็จ: {e}"))?);
+        }
+    }
+
+    Ok(items)
 }
 
 pub fn list_low_stock_products(conn: &Connection) -> Result<Vec<ProductDto>, String> {
@@ -938,9 +1438,9 @@ pub fn list_stock_page(
     search: &str,
     low_only: bool,
 ) -> Result<StockPageResponse, String> {
-    let page_size = page_size.max(1);
+    let page_size = page_size.clamp(1, MAX_STOCK_PAGE_SIZE);
     let search_trimmed = search.trim();
-    let pattern = format!("%{search_trimmed}%");
+    let pattern = escape_like_pattern(search_trimmed);
     let low_clause = if low_only {
         " AND quantity < min_qty"
     } else {
@@ -954,7 +1454,7 @@ pub fn list_stock_page(
         conn.query_row(&count_sql, [], |r| r.get(0))
     } else {
         let count_sql = format!(
-            "SELECT COUNT(*) FROM products WHERE is_deleted = 0{low_clause} AND (name LIKE ?1 OR item_code LIKE ?1 OR description LIKE ?1)"
+            "SELECT COUNT(*) FROM products WHERE is_deleted = 0{low_clause} AND (name LIKE ?1 ESCAPE '\\' OR item_code LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\')"
         );
         conn.query_row(&count_sql, params![pattern], |r| r.get(0))
     }
@@ -984,7 +1484,7 @@ pub fn list_stock_page(
     } else {
         let sql = format!(
             "SELECT {PRODUCT_SELECT_COLS} FROM products
-             WHERE is_deleted = 0{low_clause} AND (name LIKE ?1 OR item_code LIKE ?1 OR description LIKE ?1)
+             WHERE is_deleted = 0{low_clause} AND (name LIKE ?1 ESCAPE '\\' OR item_code LIKE ?1 ESCAPE '\\' OR description LIKE ?1 ESCAPE '\\')
              ORDER BY id ASC LIMIT ?2 OFFSET ?3"
         );
         let mut stmt = conn
@@ -1031,7 +1531,7 @@ fn generate_next_item_code(conn: &Connection) -> Result<String, String> {
     }
 }
 
-pub fn add_product(
+pub fn add_product_prepared(
     conn: &mut Connection,
     actor_username: &str,
     item_code: &str,
@@ -1039,7 +1539,7 @@ pub fn add_product(
     description: &str,
     unit: &str,
     min_qty: i64,
-    image_bytes: Option<&[u8]>,
+    processed_blob: Option<Vec<u8>>,
     time_info: &TimeResult,
 ) -> Result<ProductDto, String> {
     let name = name.trim();
@@ -1054,7 +1554,11 @@ pub fn add_product(
         return Err("กรุณากรอกชื่อของใช้".to_string());
     }
 
-    let active_count: i64 = conn
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    let active_count: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM products WHERE is_deleted = 0",
             [],
@@ -1071,9 +1575,9 @@ pub fn add_product(
     let resolved_code = {
         let trimmed = item_code.trim();
         if trimmed.is_empty() {
-            generate_next_item_code(conn)?
+            generate_next_item_code(&tx)?
         } else {
-            let duplicate: bool = conn
+            let duplicate: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM products WHERE is_deleted = 0 AND LOWER(item_code) = LOWER(?1))",
                     params![trimmed],
@@ -1086,15 +1590,6 @@ pub fn add_product(
             trimmed.to_string()
         }
     };
-
-    let processed_blob = match image_bytes {
-        Some(bytes) if !bytes.is_empty() => Some(normalize_product_image(bytes)?),
-        _ => None,
-    };
-
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     tx.execute(
         "INSERT INTO products (item_code, name, description, unit, min_qty, image_blob, quantity, is_deleted, created_at, updated_at)
@@ -1148,7 +1643,35 @@ pub fn add_product(
     })
 }
 
-pub fn edit_product(
+pub fn add_product(
+    conn: &mut Connection,
+    actor_username: &str,
+    item_code: &str,
+    name: &str,
+    description: &str,
+    unit: &str,
+    min_qty: i64,
+    image_bytes: Option<&[u8]>,
+    time_info: &TimeResult,
+) -> Result<ProductDto, String> {
+    let processed_blob = match image_bytes {
+        Some(bytes) if !bytes.is_empty() => Some(normalize_product_image(bytes)?),
+        _ => None,
+    };
+    add_product_prepared(
+        conn,
+        actor_username,
+        item_code,
+        name,
+        description,
+        unit,
+        min_qty,
+        processed_blob,
+        time_info,
+    )
+}
+
+pub fn edit_product_prepared(
     conn: &mut Connection,
     actor_username: &str,
     product_id: i64,
@@ -1157,7 +1680,7 @@ pub fn edit_product(
     description: &str,
     unit: &str,
     min_qty: i64,
-    image_bytes: Option<&[u8]>,
+    new_blob: Option<Vec<u8>>,
     time_info: &TimeResult,
 ) -> Result<ProductDto, String> {
     let name = name.trim();
@@ -1172,10 +1695,14 @@ pub fn edit_product(
         return Err("กรุณากรอกชื่อของใช้".to_string());
     }
 
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
     let existing_sql = format!(
         "SELECT {PRODUCT_SELECT_COLS} FROM products WHERE id = ?1 AND is_deleted = 0"
     );
-    let existing: Option<ProductDto> = conn
+    let existing: Option<ProductDto> = tx
         .query_row(&existing_sql, params![product_id], map_product_row)
         .optional()
         .map_err(|e| format!("ค้นหารายการของใช้ไม่สำเร็จ: {e}"))?;
@@ -1186,7 +1713,7 @@ pub fn edit_product(
         if trimmed.is_empty() {
             existing.item_code.clone()
         } else {
-            let duplicate: bool = conn
+            let duplicate: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM products WHERE is_deleted = 0 AND id != ?1 AND LOWER(item_code) = LOWER(?2))",
                     params![product_id, trimmed],
@@ -1199,15 +1726,6 @@ pub fn edit_product(
             trimmed.to_string()
         }
     };
-
-    let new_blob = match image_bytes {
-        Some(bytes) if !bytes.is_empty() => Some(normalize_product_image(bytes)?),
-        _ => None,
-    };
-
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     if let Some(ref blob) = new_blob {
         tx.execute(
@@ -1266,13 +1784,47 @@ pub fn edit_product(
     Ok(existing)
 }
 
+pub fn edit_product(
+    conn: &mut Connection,
+    actor_username: &str,
+    product_id: i64,
+    item_code: &str,
+    name: &str,
+    description: &str,
+    unit: &str,
+    min_qty: i64,
+    image_bytes: Option<&[u8]>,
+    time_info: &TimeResult,
+) -> Result<ProductDto, String> {
+    let new_blob = match image_bytes {
+        Some(bytes) if !bytes.is_empty() => Some(normalize_product_image(bytes)?),
+        _ => None,
+    };
+    edit_product_prepared(
+        conn,
+        actor_username,
+        product_id,
+        item_code,
+        name,
+        description,
+        unit,
+        min_qty,
+        new_blob,
+        time_info,
+    )
+}
+
 pub fn delete_product(
     conn: &mut Connection,
     actor_username: &str,
     product_id: i64,
     time_info: &TimeResult,
 ) -> Result<(), String> {
-    let row: Option<(String, String, i64)> = conn
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
+
+    let row: Option<(String, String, i64)> = tx
         .query_row(
             "SELECT name, unit, quantity FROM products WHERE id = ?1 AND is_deleted = 0",
             params![product_id],
@@ -1282,15 +1834,11 @@ pub fn delete_product(
         .map_err(|e| format!("ค้นหารายการของใช้ไม่สำเร็จ: {e}"))?;
 
     let (name, unit, qty) = row.ok_or_else(|| "ไม่พบรายการของใช้ที่ต้องการลบ".to_string())?;
-    if qty > 0 {
+    if qty != 0 {
         return Err(format!(
-            "ไม่สามารถลบ \"{name}\" ได้ เนื่องจากยังมีสต็อกคงเหลือ {qty} {unit} (กรุณาตัดของออกให้เหลือ 0 ก่อน)"
+            "ไม่สามารถลบ \"{name}\" ได้ เนื่องจากยังมีสต็อกคงเหลือ {qty} {unit} (กรุณาปรับสต็อกให้เหลือ 0 ก่อน)"
         ));
     }
-
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     tx.execute(
         "UPDATE products SET is_deleted = 1, updated_at = ?1 WHERE id = ?2",
@@ -1327,10 +1875,13 @@ pub fn stock_in(
     if amount <= 0 {
         return Err("จำนวนที่รับเข้าต้องมากกว่า 0".to_string());
     }
+    if amount > MAX_PRODUCT_QUANTITY {
+        return Err("จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string());
+    }
     let note = note.trim();
 
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     let sql = format!(
@@ -1346,6 +1897,9 @@ pub fn stock_in(
     let new_qty = prev_qty
         .checked_add(amount)
         .ok_or_else(|| "จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string())?;
+    if new_qty > MAX_PRODUCT_QUANTITY {
+        return Err("จำนวนสินค้าเกินขีดจำกัดที่รองรับ".to_string());
+    }
 
     tx.execute(
         "UPDATE products SET quantity = ?1, updated_at = ?2 WHERE id = ?3",
@@ -1397,7 +1951,7 @@ pub fn stock_out(
     let note = note.trim();
 
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     let sql = format!(
@@ -1484,15 +2038,15 @@ pub fn list_logs(
     let action_trimmed = action_type.trim();
     let date_from_trimmed = date_from.trim();
     let date_to_trimmed = date_to.trim();
-    let pattern = format!("%{search_trimmed}%");
-    let limit = limit.clamp(1, MAX_LOG_ROWS);
+    let pattern = escape_like_pattern(search_trimmed);
+    let limit = limit.clamp(1, MAX_LOGS_QUERY_LIMIT);
 
     let mut stmt = conn
         .prepare(
             "SELECT id, action_type, actor_username, target_name, quantity_change, quantity_after, detail, timestamp, time_source
              FROM logs
              WHERE (?1 = '' OR action_type = ?1)
-               AND (?2 = '' OR actor_username LIKE ?3 OR target_name LIKE ?3 OR detail LIKE ?3)
+               AND (?2 = '' OR actor_username LIKE ?3 ESCAPE '\\' OR target_name LIKE ?3 ESCAPE '\\' OR detail LIKE ?3 ESCAPE '\\')
                AND (?4 = '' OR SUBSTR(timestamp, 1, 10) >= ?4)
                AND (?5 = '' OR SUBSTR(timestamp, 1, 10) <= ?5)
              ORDER BY id DESC
@@ -1528,16 +2082,42 @@ pub fn list_logs(
     })
 }
 
-pub fn list_all_logs_for_export(conn: &Connection) -> Result<Vec<LogEntryDto>, String> {
+pub fn list_logs_for_export(
+    conn: &Connection,
+    search: &str,
+    action_type: &str,
+    date_from: &str,
+    date_to: &str,
+) -> Result<Vec<LogEntryDto>, String> {
+    let search_trimmed = search.trim();
+    let action_trimmed = action_type.trim();
+    let date_from_trimmed = date_from.trim();
+    let date_to_trimmed = date_to.trim();
+    let pattern = escape_like_pattern(search_trimmed);
+
     let mut stmt = conn
         .prepare(
             "SELECT id, action_type, actor_username, target_name, quantity_change, quantity_after, detail, timestamp, time_source
-             FROM logs ORDER BY id DESC",
+             FROM logs
+             WHERE (?1 = '' OR action_type = ?1)
+               AND (?2 = '' OR actor_username LIKE ?3 ESCAPE '\\' OR target_name LIKE ?3 ESCAPE '\\' OR detail LIKE ?3 ESCAPE '\\')
+               AND (?4 = '' OR SUBSTR(timestamp, 1, 10) >= ?4)
+               AND (?5 = '' OR SUBSTR(timestamp, 1, 10) <= ?5)
+             ORDER BY id DESC",
         )
         .map_err(|e| format!("เตรียมคำสั่งส่งออก LOG ไม่สำเร็จ: {e}"))?;
 
     let rows = stmt
-        .query_map([], map_log_row)
+        .query_map(
+            params![
+                action_trimmed,
+                search_trimmed,
+                pattern,
+                date_from_trimmed,
+                date_to_trimmed
+            ],
+            map_log_row,
+        )
         .map_err(|e| format!("อ่าน LOG ไม่สำเร็จ: {e}"))?;
 
     let mut logs = Vec::new();
@@ -1547,11 +2127,14 @@ pub fn list_all_logs_for_export(conn: &Connection) -> Result<Vec<LogEntryDto>, S
     Ok(logs)
 }
 
-pub fn export_backup_json(
-    conn: &mut Connection,
-    actor_username: &str,
+pub fn list_all_logs_for_export(conn: &Connection) -> Result<Vec<LogEntryDto>, String> {
+    list_logs_for_export(conn, "", "", "", "")
+}
+
+pub fn build_backup_snapshot(
+    conn: &Connection,
     time_info: &TimeResult,
-) -> Result<String, String> {
+) -> Result<BackupSnapshot, String> {
     let mut user_stmt = conn
         .prepare(
             "SELECT username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at
@@ -1634,51 +2217,234 @@ pub fn export_backup_json(
     }
     drop(log_stmt);
 
-    set_meta(conn, "last_backup_at", &time_info.timestamp)?;
-    record_simple_log(
-        conn,
-        "BACKUP",
-        actor_username,
-        "JSON Snapshot",
-        "สำรองข้อมูลทั้งหมด (ของใช้/รูป/ผู้ใช้/โปรไฟล์/LOG)",
-        time_info,
-    )?;
-
-    let snapshot = BackupSnapshot {
-        app: "StockFlow TH".to_string(),
+    Ok(BackupSnapshot {
+        app: "StockFlow".to_string(),
         version: 2,
         backup_timestamp: time_info.timestamp.clone(),
         users,
         products,
         logs,
-    };
-
-    serde_json::to_string_pretty(&snapshot)
-        .map_err(|e| format!("สร้างข้อมูลสำรอง JSON ไม่สำเร็จ: {e}"))
+    })
 }
 
-pub fn restore_backup_json(
+pub fn export_backup_json(
     conn: &mut Connection,
     actor_username: &str,
-    raw_json: &str,
     time_info: &TimeResult,
-) -> Result<(usize, usize), String> {
+) -> Result<String, String> {
+    let snapshot = build_backup_snapshot(conn, time_info)?;
+    let json = serde_json::to_string_pretty(&snapshot)
+        .map_err(|e| format!("สร้างข้อมูลสำรอง JSON ไม่สำเร็จ: {e}"))?;
+    record_backup_meta_and_log(
+        conn,
+        actor_username,
+        "JSON Snapshot",
+        "สำรองข้อมูลทั้งหมด (ของใช้/รูป/ผู้ใช้/โปรไฟล์/LOG)",
+        time_info,
+    )?;
+    Ok(json)
+}
+
+pub struct PreparedBackupUser {
+    pub username: String,
+    pub password_hash: String,
+    pub role: String,
+    pub is_active: bool,
+    pub avatar_blob: Option<Vec<u8>>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub struct PreparedBackupProduct {
+    pub item_code: String,
+    pub name: String,
+    pub description: String,
+    pub unit: String,
+    pub min_qty: i64,
+    pub image_blob: Option<Vec<u8>>,
+    pub quantity: i64,
+    pub is_deleted: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub struct PreparedBackupRestore {
+    pub users: Vec<PreparedBackupUser>,
+    pub products: Vec<PreparedBackupProduct>,
+    pub logs: Vec<BackupLogRecord>,
+    pub active_products: usize,
+    pub locked_admin_hash: String,
+}
+
+/// Validates and normalizes an entire JSON backup snapshot OUTSIDE the database lock.
+pub fn prepare_backup_json_restore(raw_json: &str) -> Result<PreparedBackupRestore, String> {
+    if raw_json.len() as u64 > MAX_BACKUP_JSON_BYTES {
+        return Err("ไฟล์สำรอง JSON มีขนาดใหญ่เกิน 50 MB".to_string());
+    }
+
     let snapshot: BackupSnapshot = serde_json::from_str(raw_json)
         .map_err(|e| format!("รูปแบบข้อมูลสำรอง JSON ไม่ถูกต้อง: {e}"))?;
 
-    if snapshot.app != "StockFlow TH" {
-        return Err("ข้อมูลสำรองนี้ไม่ใช่ไฟล์ของ StockFlow TH".to_string());
+    if snapshot.app != "StockFlow" && snapshot.app != "StockFlow TH" {
+        return Err("ข้อมูลสำรองนี้ไม่ใช่ไฟล์ของ StockFlow".to_string());
+    }
+    if snapshot.version == 0 || snapshot.version > 2 {
+        return Err(format!(
+            "ไม่รองรับเวอร์ชันไฟล์สำรอง JSON (v{})",
+            snapshot.version
+        ));
     }
 
     let mut seen_users = HashSet::new();
-    for u in &snapshot.users {
-        if !seen_users.insert(u.username.to_lowercase()) {
-            return Err(format!("พบชื่อผู้ใช้ซ้ำในข้อมูลสำรอง: {}", u.username));
+    let mut prepared_users = Vec::new();
+    let mut active_normal_admins = 0usize;
+
+    for u in snapshot.users {
+        let username = u.username.trim().to_string();
+        if username.is_empty() {
+            return Err("พบชื่อผู้ใช้ที่เป็นค่าว่างในข้อมูลสำรอง".to_string());
+        }
+        if !seen_users.insert(username.to_lowercase()) {
+            return Err(format!("พบชื่อผู้ใช้ซ้ำในข้อมูลสำรอง: {username}"));
+        }
+        if u.role != "admin" && u.role != "user" {
+            return Err(format!("สิทธิ์ผู้ใช้ไม่ถูกต้องสำหรับ \"{username}\""));
+        }
+        if !u.password_hash.starts_with("$argon2") || PasswordHash::new(&u.password_hash).is_err() {
+            return Err(format!(
+                "รูปแบบแฮชรหัสผ่านไม่ถูกต้องสำหรับผู้ใช้ \"{username}\""
+            ));
+        }
+
+        // The locked master administrator is always recreated atomically via ensure_locked_administrator.
+        // Untrusted `is_locked` flags on non-administrator records are strictly ignored.
+        if username.eq_ignore_ascii_case("administrator") {
+            continue;
+        }
+
+        if u.role == "admin" && u.is_active {
+            active_normal_admins += 1;
+        }
+
+        let avatar_blob = match u.avatar_data_url.as_deref() {
+            Some(url) if !url.trim().is_empty() => {
+                let raw = data_url_to_blob_limited(url, MAX_RESTORE_IMAGE_BYTES)?;
+                Some(normalize_product_image(&raw)?)
+            }
+            _ => None,
+        };
+
+        prepared_users.push(PreparedBackupUser {
+            username,
+            password_hash: u.password_hash,
+            role: u.role,
+            is_active: u.is_active,
+            avatar_blob,
+            created_at: u.created_at,
+            updated_at: u.updated_at,
+        });
+    }
+
+    if active_normal_admins < 1 {
+        return Err(
+            "ข้อมูลสำรองต้องมีบัญชี Admin ใช้งานทั่วไปที่เปิดใช้งานอยู่อย่างน้อย 1 บัญชี".to_string(),
+        );
+    }
+
+    let mut active_products = 0usize;
+    let mut seen_active_codes = HashSet::new();
+    let mut prepared_products = Vec::with_capacity(snapshot.products.len());
+
+    for p in snapshot.products {
+        let name = p.name.trim().to_string();
+        if name.is_empty() {
+            return Err("พบรายการสินค้าที่ไม่มีชื่อในข้อมูลสำรอง".to_string());
+        }
+        if p.quantity < 0 || p.quantity > MAX_PRODUCT_QUANTITY {
+            return Err(format!(
+                "จำนวนคงเหลือของ \"{name}\" ไม่ถูกต้อง ({})",
+                p.quantity
+            ));
+        }
+
+        let item_code = p.item_code.trim().to_string();
+        if !p.is_deleted {
+            active_products += 1;
+            if active_products > MAX_ACTIVE_PRODUCTS {
+                return Err(format!(
+                    "จำนวนรายการสินค้าที่ใช้งานอยู่เกินขีดจำกัดสูงสุด {MAX_ACTIVE_PRODUCTS} รายการ"
+                ));
+            }
+            if item_code.is_empty() {
+                return Err(format!("พบรหัสสินค้าว่างเปล่าในรายการ \"{name}\""));
+            }
+            if !seen_active_codes.insert(item_code.to_lowercase()) {
+                return Err(format!("พบรหัสสินค้าซ้ำในข้อมูลสำรอง: {item_code}"));
+            }
+        }
+
+        let unit = {
+            let u = p.unit.trim();
+            if u.is_empty() { "ชิ้น".to_string() } else { u.to_string() }
+        };
+
+        let image_blob = match p.image_data_url.as_deref() {
+            Some(url) if !url.trim().is_empty() => {
+                let raw = data_url_to_blob_limited(url, MAX_RESTORE_IMAGE_BYTES)?;
+                Some(normalize_product_image(&raw)?)
+            }
+            _ => None,
+        };
+
+        prepared_products.push(PreparedBackupProduct {
+            item_code,
+            name,
+            description: p.description.trim().to_string(),
+            unit,
+            min_qty: p.min_qty.max(1),
+            image_blob,
+            quantity: p.quantity,
+            is_deleted: p.is_deleted,
+            created_at: p.created_at,
+            updated_at: p.updated_at,
+        });
+    }
+
+    // Validate time_source and trim logs to leave room for the RESTORE log within MAX_LOG_ROWS
+    let max_restored_logs = MAX_LOG_ROWS.saturating_sub(1);
+    let mut logs = snapshot.logs;
+    if logs.len() > max_restored_logs {
+        let drop_count = logs.len() - max_restored_logs;
+        logs.drain(0..drop_count);
+    }
+    for l in &logs {
+        if l.time_source != "NTP" && l.time_source != "LOCAL" {
+            return Err(format!(
+                "แหล่งเวลาของ LOG ไม่ถูกต้องในข้อมูลสำรอง: {}",
+                l.time_source
+            ));
         }
     }
 
+    let locked_admin_hash = hash_password("administrator")?;
+
+    Ok(PreparedBackupRestore {
+        users: prepared_users,
+        products: prepared_products,
+        logs,
+        active_products,
+        locked_admin_hash,
+    })
+}
+
+pub fn apply_prepared_backup_restore(
+    conn: &mut Connection,
+    actor_username: &str,
+    prepared: PreparedBackupRestore,
+    time_info: &TimeResult,
+) -> Result<(usize, usize), String> {
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("เปิด Transaction ไม่สำเร็จ: {e}"))?;
 
     tx.execute("DELETE FROM users", [])
@@ -1688,21 +2454,16 @@ pub fn restore_backup_json(
     tx.execute("DELETE FROM logs", [])
         .map_err(|e| format!("ล้างข้อมูล LOG เดิมไม่สำเร็จ: {e}"))?;
 
-    for u in &snapshot.users {
-        let avatar_blob = match u.avatar_data_url.as_deref() {
-            Some(url) if !url.trim().is_empty() => Some(data_url_to_blob(url)?),
-            _ => None,
-        };
+    for u in &prepared.users {
         tx.execute(
             "INSERT INTO users (username, password_hash, role, is_active, is_locked, avatar_blob, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)",
             params![
                 u.username,
                 u.password_hash,
                 u.role,
                 if u.is_active { 1 } else { 0 },
-                if u.is_locked { 1 } else { 0 },
-                avatar_blob,
+                u.avatar_blob,
                 u.created_at,
                 u.updated_at
             ],
@@ -1710,11 +2471,10 @@ pub fn restore_backup_json(
         .map_err(|e| format!("กู้คืนผู้ใช้ {} ไม่สำเร็จ: {e}", u.username))?;
     }
 
-    for p in &snapshot.products {
-        let img_blob = match p.image_data_url.as_deref() {
-            Some(url) if !url.trim().is_empty() => Some(data_url_to_blob(url)?),
-            _ => None,
-        };
+    // Atomically ensure the hidden locked recovery administrator inside the restore transaction
+    ensure_locked_administrator_with_hash(&tx, &prepared.locked_admin_hash, &time_info.timestamp)?;
+
+    for p in &prepared.products {
         tx.execute(
             "INSERT INTO products (item_code, name, description, unit, min_qty, image_blob, quantity, is_deleted, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -1723,8 +2483,8 @@ pub fn restore_backup_json(
                 p.name,
                 p.description,
                 p.unit,
-                p.min_qty.max(1),
-                img_blob,
+                p.min_qty,
+                p.image_blob,
                 p.quantity,
                 if p.is_deleted { 1 } else { 0 },
                 p.created_at,
@@ -1734,7 +2494,7 @@ pub fn restore_backup_json(
         .map_err(|e| format!("กู้คืนของใช้ {} ไม่สำเร็จ: {e}", p.name))?;
     }
 
-    for l in &snapshot.logs {
+    for l in &prepared.logs {
         tx.execute(
             "INSERT INTO logs (action_type, actor_username, target_name, quantity_change, quantity_after, detail, timestamp, time_source)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1767,10 +2527,20 @@ pub fn restore_backup_json(
     tx.commit()
         .map_err(|e| format!("บันทึกข้อมูลที่กู้คืนไม่สำเร็จ: {e}"))?;
 
-    ensure_locked_administrator(conn, &time_info.timestamp)?;
+    checkpoint_wal(conn)?;
 
-    let active_products = snapshot.products.iter().filter(|p| !p.is_deleted).count();
-    Ok((active_products, snapshot.users.len()))
+    let total_users = prepared.users.len() + 1; // normal users + locked administrator
+    Ok((prepared.active_products, total_users))
+}
+
+pub fn restore_backup_json(
+    conn: &mut Connection,
+    actor_username: &str,
+    raw_json: &str,
+    time_info: &TimeResult,
+) -> Result<(usize, usize), String> {
+    let prepared = prepare_backup_json_restore(raw_json)?;
+    apply_prepared_backup_restore(conn, actor_username, prepared, time_info)
 }
 
 pub fn get_dashboard_stats(conn: &Connection) -> Result<DashboardStats, String> {
@@ -1807,7 +2577,11 @@ pub fn get_dashboard_stats(conn: &Connection) -> Result<DashboardStats, String> 
 
 pub fn get_db_info(conn: &Connection, db_path: &Path) -> Result<DbInfo, String> {
     let stats = get_dashboard_stats(conn)?;
-    let db_size_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let main_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_size = std::fs::metadata(append_path_suffix(db_path, "-wal"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let db_size_bytes = main_size.saturating_add(wal_size);
     let db_dir = db_path
         .parent()
         .map(|p| p.to_string_lossy().to_string())
@@ -1827,6 +2601,7 @@ pub fn get_db_info(conn: &Connection, db_path: &Path) -> Result<DbInfo, String> 
 mod tests {
     use super::*;
     use crate::ntp::local_time_result;
+    use tempfile::tempdir;
 
     fn test_conn() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory sqlite");
@@ -1835,7 +2610,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_setup_and_login_flow_with_locked_administrator() {
+    fn initial_setup_and_login_flow_with_hidden_locked_administrator() {
         let mut conn = test_conn();
         let t = local_time_result();
         assert_eq!(non_locked_user_count(&conn).unwrap(), 0);
@@ -1848,10 +2623,17 @@ mod tests {
         // Second initial setup must fail
         assert!(setup_initial_admin(&mut conn, "other", "1234", &t).is_err());
 
-        // Both user's admin and locked administrator can authenticate
+        // Hidden administrator must NOT appear in list_users
+        let listed = list_users(&conn).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].username, "boss");
+        assert!(listed.iter().all(|u| !u.is_locked));
+
+        // Both user's admin and hidden locked administrator can authenticate
         let logged = authenticate_user(&mut conn, "boss", "pass1234", &t).unwrap();
         assert_eq!(logged.id, admin.id);
-        let sys_admin = authenticate_user(&mut conn, "administrator", "administrator", &t).unwrap();
+        let sys_admin =
+            authenticate_user(&mut conn, "administrator", "administrator", &t).unwrap();
         assert!(sys_admin.is_locked);
         assert_eq!(sys_admin.role, "admin");
 
@@ -1864,6 +2646,36 @@ mod tests {
         assert!(authenticate_user(&mut conn, "boss", "wrong", &t).is_err());
         let logs = list_logs(&conn, "", "LOGIN_FAILED", "", "", 10).unwrap();
         assert_eq!(logs.logs.len(), 1);
+    }
+
+    #[test]
+    fn strict_at_least_one_normal_admin_guard_even_when_master_admin_acts() {
+        let mut conn = test_conn();
+        let t = local_time_result();
+        let admin = setup_initial_admin(&mut conn, "boss", "1234", &t).unwrap();
+        let sys_admin =
+            authenticate_user(&mut conn, "administrator", "administrator", &t).unwrap();
+
+        // Even the locked master administrator cannot demote or delete the last normal admin
+        assert!(change_user_role(&mut conn, &sys_admin, admin.id, "user", &t).is_err());
+        assert!(delete_user(&mut conn, &sys_admin, admin.id, &t).is_err());
+
+        // Self-demotion and self-delete must also fail
+        assert!(change_user_role(&mut conn, &admin, admin.id, "user", &t).is_err());
+        assert!(delete_user(&mut conn, &admin, admin.id, &t).is_err());
+
+        // Add a second normal admin -> now demoting/deleting one of them succeeds, but not both
+        let admin2 =
+            add_user(&mut conn, &admin.username, "boss2", "1234", "admin", None, &t).unwrap();
+        change_user_role(&mut conn, &admin, admin2.id, "user", &t).unwrap();
+        // Now boss is the only normal admin again -> sys_admin cannot demote or delete boss
+        assert!(change_user_role(&mut conn, &sys_admin, admin.id, "user", &t).is_err());
+        assert!(delete_user(&mut conn, &sys_admin, admin.id, &t).is_err());
+
+        // Promote boss2 back to admin -> sys_admin can delete boss2, leaving boss intact
+        change_user_role(&mut conn, &admin, admin2.id, "admin", &t).unwrap();
+        delete_user(&mut conn, &sys_admin, admin2.id, &t).unwrap();
+        assert!(delete_user(&mut conn, &sys_admin, admin.id, &t).is_err());
     }
 
     #[test]
@@ -1908,13 +2720,24 @@ mod tests {
         assert_eq!(edited.unit, "กล่อง");
         assert_eq!(list_low_stock_products(&conn).unwrap().len(), 0);
 
-        // Cannot delete when quantity > 0
+        // Cannot delete when quantity != 0
         let err = delete_product(&mut conn, &admin.username, p.id, &t).unwrap_err();
         assert!(err.contains("ยังมีสต็อกคงเหลือ"));
 
         // Cannot stock out more than available
         let err_out = stock_out(&mut conn, &admin.username, p.id, 7, "", &t).unwrap_err();
         assert!(err_out.contains("สินค้าไม่พอ"));
+
+        // Cannot exceed MAX_PRODUCT_QUANTITY
+        assert!(stock_in(
+            &mut conn,
+            &admin.username,
+            p.id,
+            MAX_PRODUCT_QUANTITY,
+            "",
+            &t
+        )
+        .is_err());
 
         // Stock out to 0 then soft delete succeeds
         stock_out(&mut conn, &admin.username, p.id, 6, "เบิกใช้งาน", &t).unwrap();
@@ -1949,42 +2772,305 @@ mod tests {
             }
         }
 
-        assert!(add_product(&mut conn, &admin.username, "", "Overflow", "", "ชิ้น", 5, None, &t).is_err());
+        assert!(add_product(
+            &mut conn,
+            &admin.username,
+            "",
+            "Overflow",
+            "",
+            "ชิ้น",
+            5,
+            None,
+            &t
+        )
+        .is_err());
 
         delete_product(&mut conn, &admin.username, first_id, &t).unwrap();
-        assert!(add_product(&mut conn, &admin.username, "", "Recovered", "", "ชิ้น", 5, None, &t).is_ok());
+        assert!(add_product(
+            &mut conn,
+            &admin.username,
+            "",
+            "Recovered",
+            "",
+            "ชิ้น",
+            5,
+            None,
+            &t
+        )
+        .is_ok());
     }
 
     #[test]
-    fn backup_json_and_restore_roundtrip() {
+    fn backup_json_and_restore_roundtrip_and_corrupt_json_rollback() {
         let mut conn = test_conn();
         let t = local_time_result();
         let admin = setup_initial_admin(&mut conn, "admin", "1234", &t).unwrap();
-        add_product(&mut conn, &admin.username, "CODE-A", "ของใช้ทดสอบ", "", "กล่อง", 3, None, &t).unwrap();
+        add_product(
+            &mut conn,
+            &admin.username,
+            "CODE-A",
+            "ของใช้ทดสอบ",
+            "",
+            "กล่อง",
+            3,
+            None,
+            &t,
+        )
+        .unwrap();
 
         let json = export_backup_json(&mut conn, &admin.username, &t).unwrap();
 
         let mut conn2 = test_conn();
-        let (prod_count, user_count) = restore_backup_json(&mut conn2, "admin", &json, &t).unwrap();
+        let (prod_count, user_count) =
+            restore_backup_json(&mut conn2, "admin", &json, &t).unwrap();
         assert_eq!(prod_count, 1);
         assert_eq!(user_count, 2); // admin + locked administrator
         let restored = list_products(&conn2).unwrap();
         assert_eq!(restored.items[0].item_code, "CODE-A");
         assert_eq!(restored.items[0].min_qty, 3);
+
+        // Corrupt JSON must fail and leave existing conn2 data untouched
+        let corrupt_bad_syntax = "{ invalid json";
+        assert!(restore_backup_json(&mut conn2, "admin", corrupt_bad_syntax, &t).is_err());
+        assert_eq!(list_products(&conn2).unwrap().active_count, 1);
+
+        // Tampered JSON with invalid password hash / no active normal admin must fail and preserve data
+        let mut snap: BackupSnapshot = serde_json::from_str(&json).unwrap();
+        snap.users[0].password_hash = "plaintext-not-argon2".to_string();
+        let bad_hash_json = serde_json::to_string(&snap).unwrap();
+        assert!(restore_backup_json(&mut conn2, "admin", &bad_hash_json, &t).is_err());
+        assert_eq!(list_products(&conn2).unwrap().active_count, 1);
+
+        // Tampered JSON trying to set is_locked = true on normal user must be ignored
+        let mut snap2: BackupSnapshot = serde_json::from_str(&json).unwrap();
+        for u in &mut snap2.users {
+            u.is_locked = true;
+        }
+        let locked_flag_json = serde_json::to_string(&snap2).unwrap();
+        restore_backup_json(&mut conn2, "admin", &locked_flag_json, &t).unwrap();
+        let visible_users = list_users(&conn2).unwrap();
+        assert_eq!(visible_users.len(), 1);
+        assert_eq!(visible_users[0].username, "admin");
+        assert!(!visible_users[0].is_locked);
     }
 
     #[test]
-    fn prevents_demoting_self_or_last_admin() {
+    fn db_backup_and_restore_roundtrip_and_corrupt_file_rejection() {
+        let dir = tempdir().expect("tempdir");
+        let active_db = dir.path().join("stockflow.db");
+        let backup_file = dir.path().join("backup.db");
+        let corrupt_file = dir.path().join("corrupt.db");
+        let trigger_db = dir.path().join("evil_trigger.db");
+
+        let mut conn = open_and_init_db(&active_db).unwrap();
+        let t = local_time_result();
+        let admin = setup_initial_admin(&mut conn, "admin", "1234", &t).unwrap();
+        add_product(
+            &mut conn,
+            &admin.username,
+            "DB-001",
+            "แฟ้มเอกสาร",
+            "สีเขียว",
+            "แฟ้ม",
+            4,
+            None,
+            &t,
+        )
+        .unwrap();
+
+        // Reject backing up onto active DB path
+        assert!(backup_database(&mut conn, &active_db, &admin.username, &active_db, &t).is_err());
+
+        // Backup to separate file succeeds and records last_backup_at
+        backup_database(&mut conn, &active_db, &admin.username, &backup_file, &t).unwrap();
+        assert!(backup_file.exists());
+        assert!(get_dashboard_stats(&conn).unwrap().last_backup_at.is_some());
+
+        // Add another product to active DB, then restore from backup_file -> second product vanishes
+        add_product(
+            &mut conn,
+            &admin.username,
+            "DB-002",
+            "สินค้าหลังสำรอง",
+            "",
+            "ชิ้น",
+            5,
+            None,
+            &t,
+        )
+        .unwrap();
+        assert_eq!(list_products(&conn).unwrap().active_count, 2);
+
+        // Reject restoring from active DB path itself
+        assert!(
+            restore_database_from_file(&mut conn, &active_db, &admin.username, &active_db, &t)
+                .is_err()
+        );
+
+        // Reject corrupt file and preserve live data
+        std::fs::write(&corrupt_file, b"not a sqlite database").unwrap();
+        assert!(restore_database_from_file(
+            &mut conn,
+            &active_db,
+            &admin.username,
+            &corrupt_file,
+            &t
+        )
+        .is_err());
+        assert_eq!(list_products(&conn).unwrap().active_count, 2);
+
+        // Reject DB containing malicious trigger
+        std::fs::copy(&backup_file, &trigger_db).unwrap();
+        {
+            let evil = Connection::open(&trigger_db).unwrap();
+            evil.execute_batch(
+                "CREATE TRIGGER evil_trig AFTER INSERT ON logs BEGIN SELECT 1; END;",
+            )
+            .unwrap();
+        }
+        assert!(restore_database_from_file(
+            &mut conn,
+            &active_db,
+            &admin.username,
+            &trigger_db,
+            &t
+        )
+        .is_err());
+        assert_eq!(list_products(&conn).unwrap().active_count, 2);
+
+        // Valid restore succeeds and restores exactly 1 product + locked administrator
+        restore_database_from_file(&mut conn, &active_db, &admin.username, &backup_file, &t)
+            .unwrap();
+        let after = list_products(&conn).unwrap();
+        assert_eq!(after.active_count, 1);
+        assert_eq!(after.items[0].item_code, "DB-001");
+        assert!(authenticate_user(&mut conn, "administrator", "administrator", &t).is_ok());
+    }
+
+    #[test]
+    fn list_stock_page_pagination_search_escaping_and_low_only() {
         let mut conn = test_conn();
         let t = local_time_result();
         let admin = setup_initial_admin(&mut conn, "admin", "1234", &t).unwrap();
 
-        assert!(change_user_role(&mut conn, &admin, admin.id, "user", &t).is_err());
+        let p1 = add_product(
+            &mut conn,
+            &admin.username,
+            "A-01",
+            "กระดาษ 100% พรีเมียม",
+            "แบบหนา",
+            "รีม",
+            10,
+            None,
+            &t,
+        )
+        .unwrap();
+        let p2 = add_product(
+            &mut conn,
+            &admin.username,
+            "A-02",
+            "ปากกาเจล",
+            "หมึกดำ",
+            "ด้าม",
+            5,
+            None,
+            &t,
+        )
+        .unwrap();
+        let p3 = add_product(
+            &mut conn,
+            &admin.username,
+            "A-03",
+            "แฟ้ม A_4",
+            "สีฟ้า",
+            "แฟ้ม",
+            5,
+            None,
+            &t,
+        )
+        .unwrap();
 
-        let staff = add_user(&mut conn, &admin.username, "staff", "1234", "user", None, &t).unwrap();
-        change_user_role(&mut conn, &admin, staff.id, "admin", &t).unwrap();
-        change_user_role(&mut conn, &admin, staff.id, "user", &t).unwrap();
-        delete_user(&mut conn, &admin, staff.id, &t).unwrap();
+        stock_in(&mut conn, &admin.username, p1.id, 15, "", &t).unwrap(); // not low (>=10)
+        stock_in(&mut conn, &admin.username, p2.id, 2, "", &t).unwrap(); // low (<5)
+        stock_in(&mut conn, &admin.username, p3.id, 1, "", &t).unwrap(); // low (<5)
+
+        // Pagination
+        let page1 = list_stock_page(&conn, 1, 2, "", false).unwrap();
+        assert_eq!(page1.total_items, 3);
+        assert_eq!(page1.total_pages, 2);
+        assert_eq!(page1.items.len(), 2);
+
+        let page2 = list_stock_page(&conn, 2, 2, "", false).unwrap();
+        assert_eq!(page2.items.len(), 1);
+        assert_eq!(page2.items[0].item_code, "A-03");
+
+        // Low-only filter
+        let low = list_stock_page(&conn, 1, 10, "", true).unwrap();
+        assert_eq!(low.total_items, 2);
+
+        // Literal `%` and `_` LIKE escaping
+        let pct_search = list_stock_page(&conn, 1, 10, "100%", false).unwrap();
+        assert_eq!(pct_search.total_items, 1);
+        assert_eq!(pct_search.items[0].item_code, "A-01");
+
+        let underscore_search = list_stock_page(&conn, 1, 10, "A_4", false).unwrap();
+        assert_eq!(underscore_search.total_items, 1);
+        assert_eq!(underscore_search.items[0].item_code, "A-03");
+
+        // Lightweight export query matches filters without image_data_url
+        let exported = list_products_for_export(&conn, "", true).unwrap();
+        assert_eq!(exported.len(), 2);
+        assert!(exported.iter().all(|p| p.image_data_url.is_none()));
+    }
+
+    #[test]
+    fn list_logs_filters_by_date_range_action_and_search() {
+        let mut conn = test_conn();
+        let make_time = |iso: &str| TimeResult {
+            timestamp: iso.to_string(),
+            display_timestamp: iso[..19].replace('T', " "),
+            time_source: "LOCAL".to_string(),
+            offset_ms: 0,
+        };
+
+        record_simple_log(
+            &mut conn,
+            "LOGIN",
+            "alice",
+            "alice",
+            "วันแรก",
+            &make_time("2026-01-10T09:00:00+07:00"),
+        )
+        .unwrap();
+        record_simple_log(
+            &mut conn,
+            "STOCK_IN",
+            "bob",
+            "กล่อง 50% off",
+            "รับเข้า",
+            &make_time("2026-01-15T12:00:00+07:00"),
+        )
+        .unwrap();
+        record_simple_log(
+            &mut conn,
+            "LOGOUT",
+            "alice",
+            "alice",
+            "วันสุดท้าย",
+            &make_time("2026-01-20T18:00:00+07:00"),
+        )
+        .unwrap();
+
+        let range = list_logs(&conn, "", "", "2026-01-11", "2026-01-19", 50).unwrap();
+        assert_eq!(range.logs.len(), 1);
+        assert_eq!(range.logs[0].actor_username, "bob");
+
+        let escaped = list_logs(&conn, "50%", "STOCK_IN", "", "", 50).unwrap();
+        assert_eq!(escaped.logs.len(), 1);
+
+        let exported = list_logs_for_export(&conn, "", "LOGIN", "2026-01-01", "2026-01-12").unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].actor_username, "alice");
     }
 
     #[test]

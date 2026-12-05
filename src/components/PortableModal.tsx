@@ -26,7 +26,7 @@ export function PortableModal({ open, onClose, onToast }: PortableModalProps) {
   async function handleSaveBackup() {
     const today = new Date().toISOString().slice(0, 10);
     const dest = await save({
-      title: "บันทึกไฟล์สำรองฐานข้อมูล StockFlow TH",
+      title: "บันทึกไฟล์สำรองฐานข้อมูล StockFlow",
       defaultPath: `stockflow-backup-${today}.db`,
       filters: [{ name: "SQLite Database", extensions: ["db"] }],
     });

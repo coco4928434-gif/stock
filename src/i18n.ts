@@ -65,7 +65,7 @@ export const UNIT_OPTIONS: Array<{ value: string; labelTh: string; labelEn: stri
 
 export const I18N = {
   th: {
-    brandSubtitle: "โปรแกรมจัดการสต๊อกของใช้",
+    brandSubtitle: "โปรแกรมจัดการสต็อกของใช้",
     navHeader: "เมนูหลัก",
     navItems: "1. รายการของ",
     navIn: "2. รับของเข้า",
@@ -84,7 +84,6 @@ export const I18N = {
     step3: "ดูยอดคงเหลือใน คลังของใช้ และ บันทึกประวัติ",
     statusTitle: "สถานะคลังของใช้",
     statItemsLabel: "รายการของใช้",
-    statLogsLabel: "บันทึกประวัติ",
     lowStockTitle: "ของใช้ที่ใกล้หมด",
     allStockGood: "ของใช้ทุกรายการมีจำนวนเพียงพอ",
     backupReminderTitle: "แนะนำให้สำรองข้อมูล (Backup)",
@@ -221,7 +220,6 @@ export const I18N = {
     step3: "Check balances in Stock and Activity Log",
     statusTitle: "Inventory Status",
     statItemsLabel: "Total Items",
-    statLogsLabel: "Activity Logs",
     lowStockTitle: "Low Stock Items",
     allStockGood: "All supplies are sufficiently stocked",
     backupReminderTitle: "Backup Recommended",

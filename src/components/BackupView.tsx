@@ -4,6 +4,7 @@ import { api, extractErrorMessage } from "../api";
 import { getT } from "../i18n";
 import type { DbInfo, Lang, Role } from "../types";
 import { ConfirmModal } from "./ConfirmModal";
+import { formatDisplayDateTime } from "./LiveClock";
 
 interface BackupViewProps {
   userRole: Role;
@@ -11,6 +12,12 @@ interface BackupViewProps {
   onRefresh: () => Promise<void>;
   onRestored: () => Promise<void>;
   onToast: (msg: string, type?: "success" | "error") => void;
+}
+
+function getLocalDateString(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`;
 }
 
 export function BackupView({
@@ -37,9 +44,9 @@ export function BackupView({
       const info = await api.getDbInfo();
       setDbInfo(info);
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     }
-  }, [isAdmin, onToast]);
+  }, [isAdmin, lang, onToast]);
 
   useEffect(() => {
     loadDbInfo();
@@ -48,7 +55,7 @@ export function BackupView({
   if (!isAdmin) {
     return (
       <section>
-        <div className="bg-light-error-container border border-light-error rounded p-6 flex items-center gap-4">
+        <div className="bg-light-error-container border border-light-error rounded-xl mac-card p-6 flex items-center gap-4">
           <span
             className="material-symbols-outlined text-display-lg-mobile text-light-on-error-container"
             aria-hidden="true"
@@ -67,37 +74,39 @@ export function BackupView({
   }
 
   async function handleBackupDbFile() {
-    const today = new Date().toISOString().slice(0, 10);
-    const dest = await save({
-      title: isEn ? "Save SQLite Database Backup (.db)" : "บันทึกไฟล์สำรองฐานข้อมูล (.db)",
-      defaultPath: `stockflow-backup-${today}.db`,
-      filters: [{ name: "SQLite Database", extensions: ["db"] }],
-    });
-    if (!dest) return;
+    if (busy) return;
     setBusy(true);
     try {
+      const today = getLocalDateString();
+      const dest = await save({
+        title: isEn ? "Save SQLite Database Backup (.db)" : "บันทึกไฟล์สำรองฐานข้อมูล (.db)",
+        defaultPath: `stockflow-backup-${today}.db`,
+        filters: [{ name: "SQLite Database", extensions: ["db"] }],
+      });
+      if (!dest) return;
       await api.backupDatabase(dest);
       await Promise.all([loadDbInfo(), onRefresh()]);
       onToast(
         isEn ? "Database (.db) backed up successfully" : "สำรองไฟล์ฐานข้อมูล (.db) สำเร็จแล้ว"
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setBusy(false);
     }
   }
 
   async function handleExportJsonFile() {
-    const today = new Date().toISOString().slice(0, 10);
-    const dest = await save({
-      title: isEn ? "Export Backup File (.json)" : "ส่งออกไฟล์สำรองข้อมูล (.json)",
-      defaultPath: `stockflow-backup-${today}.json`,
-      filters: [{ name: "JSON Backup File", extensions: ["json"] }],
-    });
-    if (!dest) return;
+    if (busy) return;
     setBusy(true);
     try {
+      const today = getLocalDateString();
+      const dest = await save({
+        title: isEn ? "Export Backup File (.json)" : "ส่งออกไฟล์สำรองข้อมูล (.json)",
+        defaultPath: `stockflow-backup-${today}.json`,
+        filters: [{ name: "JSON Backup File", extensions: ["json"] }],
+      });
+      if (!dest) return;
       await api.exportBackupJsonFile(dest);
       await Promise.all([loadDbInfo(), onRefresh()]);
       onToast(
@@ -106,34 +115,42 @@ export function BackupView({
           : "ส่งออกไฟล์สำรองข้อมูล (.json) เรียบร้อยแล้ว"
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setBusy(false);
     }
   }
 
   async function handlePickRestore(type: "db" | "json") {
-    const selected = await openDialog({
-      title:
-        type === "db"
-          ? isEn
-            ? "Select SQLite Backup File (.db)"
-            : "เลือกไฟล์สำรองฐานข้อมูล (.db)"
-          : isEn
-            ? "Select JSON Backup File (.json)"
-            : "เลือกไฟล์สำรองข้อมูล (.json)",
-      multiple: false,
-      filters:
-        type === "db"
-          ? [{ name: "SQLite Database", extensions: ["db"] }]
-          : [{ name: "JSON Backup File", extensions: ["json"] }],
-    });
-    if (!selected || Array.isArray(selected)) return;
-    setPendingRestore({ type, path: selected });
+    if (busy) return;
+    setBusy(true);
+    try {
+      const selected = await openDialog({
+        title:
+          type === "db"
+            ? isEn
+              ? "Select SQLite Backup File (.db)"
+              : "เลือกไฟล์สำรองฐานข้อมูล (.db)"
+            : isEn
+              ? "Select JSON Backup File (.json)"
+              : "เลือกไฟล์สำรองข้อมูล (.json)",
+        multiple: false,
+        filters:
+          type === "db"
+            ? [{ name: "SQLite Database", extensions: ["db"] }]
+            : [{ name: "JSON Backup File", extensions: ["json"] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      setPendingRestore({ type, path: selected });
+    } catch (err) {
+      onToast(extractErrorMessage(err, lang), "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function executePendingRestore() {
-    if (!pendingRestore) return;
+    if (!pendingRestore || busy) return;
     const target = pendingRestore;
     setPendingRestore(null);
     setBusy(true);
@@ -145,7 +162,7 @@ export function BackupView({
       }
       await onRestored();
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setBusy(false);
     }
@@ -153,21 +170,21 @@ export function BackupView({
 
   return (
     <section className="flex flex-col gap-6">
-      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="font-headline text-headline-md text-light-on-surface">{t.backupTitle}</h2>
           <p className="text-body-md text-light-on-surface-variant">{t.backupSubtitle}</p>
         </div>
-        <span className="font-mono text-mono-sm px-3 py-1.5 rounded bg-light-surface-container text-light-on-surface-variant">
+        <span className="font-mono text-mono-sm px-3 py-1.5 rounded-lg bg-light-surface-container text-light-on-surface-variant">
           {dbInfo?.last_backup_at
-            ? `${isEn ? "Last Backup:" : "สำรองล่าสุด:"} ${dbInfo.last_backup_at.replace("T", " ").slice(0, 19)}`
+            ? `${isEn ? "Last Backup:" : "สำรองล่าสุด:"} ${formatDisplayDateTime(dbInfo.last_backup_at)}`
             : t.backupReady}
         </span>
       </div>
 
       {/* Portable SQLite DB Location */}
       {dbInfo && (
-        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 flex-1">
             <div className="font-headline text-headline-sm text-light-on-surface mb-1">
               {isEn ? "Portable Database Location" : "ตำแหน่งไฟล์ฐานข้อมูลหลัก (Portable .db)"}
@@ -178,8 +195,8 @@ export function BackupView({
           </div>
           <button
             type="button"
-            onClick={() => api.openDbFolder().catch((e) => onToast(extractErrorMessage(e), "error"))}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm"
+            onClick={() => api.openDbFolder().catch((e) => onToast(extractErrorMessage(e, lang), "error"))}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors duration-state-change"
           >
             <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
               folder_open
@@ -192,7 +209,7 @@ export function BackupView({
       {/* Clean File-Based Backup & Restore Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
         {/* Backup Card */}
-        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col justify-between gap-4">
+        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col justify-between gap-4">
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2.5">
               <span className="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">
@@ -205,7 +222,7 @@ export function BackupView({
             <p className="text-body-md text-light-on-surface-variant">
               {isEn
                 ? "Export all items, photos, users, avatars, and activity logs directly to a file (fast & safe for large data)."
-                : "ส่งออกข้อมูลทั้งหมด (ของใช้ รูปภาพ ผู้ใช้ โปรไฟล์ และประวัติ) เป็นไฟล์โดยตรง รวดเร็ว ไม่ค้าง และนำไปเก็บในแฟลชไดรฟ์ได้ทันที"}
+                : "ส่งออกข้อมูลทั้งหมด (ของใช้ รูปภาพ ผู้ใช้ โปรไฟล์ และบันทึกประวัติ) เป็นไฟล์โดยตรง รวดเร็ว ไม่ค้าง และนำไปเก็บในแฟลชไดรฟ์ได้ทันที"}
             </p>
           </div>
 
@@ -214,7 +231,7 @@ export function BackupView({
               type="button"
               disabled={busy}
               onClick={handleBackupDbFile}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-colors duration-state-change disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-light-primary text-light-on-primary font-label text-label-lg hover:bg-light-primary-container transition-all duration-state-change active:scale-[0.98] disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
                 save
@@ -225,7 +242,7 @@ export function BackupView({
               type="button"
               disabled={busy}
               onClick={handleExportJsonFile}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded border border-light-outline bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-lg disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg border border-light-outline bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-lg transition-colors duration-state-change disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
                 download
@@ -236,7 +253,7 @@ export function BackupView({
         </div>
 
         {/* Restore Card */}
-        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col justify-between gap-4">
+        <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col justify-between gap-4">
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2.5">
               <span className="material-symbols-outlined text-headline-md text-warning" aria-hidden="true">
@@ -258,7 +275,7 @@ export function BackupView({
               type="button"
               disabled={busy}
               onClick={() => handlePickRestore("db")}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded bg-light-secondary text-light-on-secondary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-light-secondary text-light-on-secondary font-label text-label-lg hover:opacity-90 transition-all duration-state-change active:scale-[0.98] disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
                 upload_file
@@ -269,7 +286,7 @@ export function BackupView({
               type="button"
               disabled={busy}
               onClick={() => handlePickRestore("json")}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded border border-light-outline bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-lg disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg border border-light-outline bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-lg transition-colors duration-state-change disabled:opacity-50"
             >
               <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
                 settings_backup_restore
@@ -281,7 +298,7 @@ export function BackupView({
       </div>
 
       {/* Simple Guide */}
-      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col gap-4">
+      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-4">
         <div className="flex items-center gap-2.5 border-b border-light-outline-variant pb-3">
           <span className="material-symbols-outlined text-headline-md text-light-primary" aria-hidden="true">
             menu_book
@@ -291,7 +308,7 @@ export function BackupView({
           </h3>
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="p-4 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-2.5">
+          <div className="p-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-2.5">
             <div className="font-headline text-headline-sm text-light-primary flex items-center gap-2">
               <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
                 cloud_upload
@@ -313,7 +330,7 @@ export function BackupView({
               </li>
             </ol>
           </div>
-          <div className="p-4 rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-2.5">
+          <div className="p-4 rounded-xl bg-light-surface-container-low border border-light-outline-variant flex flex-col gap-2.5">
             <div className="font-headline text-headline-sm text-warning flex items-center gap-2">
               <span className="material-symbols-outlined text-headline-sm" aria-hidden="true">
                 restore
@@ -342,6 +359,7 @@ export function BackupView({
         open={Boolean(pendingRestore)}
         lang={lang}
         tone="warning"
+        busy={busy}
         title={isEn ? "Confirm Data Restore" : "ยืนยันการกู้คืนข้อมูล"}
         message={
           isEn

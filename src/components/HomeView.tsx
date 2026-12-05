@@ -12,6 +12,8 @@ interface HomeViewProps {
   onRestockItem: (productId: number) => void;
 }
 
+const BACKUP_REMINDER_DISMISSED_KEY = "stockflow_backup_reminder_dismissed";
+
 export function HomeView({
   stats,
   lowStockItems,
@@ -22,7 +24,22 @@ export function HomeView({
 }: HomeViewProps) {
   const isAdmin = userRole === "admin";
   const t = getT(lang);
-  const [backupReminderDismissed, setBackupReminderDismissed] = useState(false);
+  const [backupReminderDismissed, setBackupReminderDismissed] = useState(() => {
+    try {
+      return sessionStorage.getItem(BACKUP_REMINDER_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  function handleDismissBackupReminder() {
+    setBackupReminderDismissed(true);
+    try {
+      sessionStorage.setItem(BACKUP_REMINDER_DISMISSED_KEY, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const needsBackup = (() => {
     if (!stats.last_backup_at) return true;
@@ -36,7 +53,6 @@ export function HomeView({
     title: string;
     desc: string;
     icon: string;
-    iconBoxClass: string;
     badge: string;
     adminOnly?: boolean;
   }> = [
@@ -45,7 +61,6 @@ export function HomeView({
       title: t.cards.items.title,
       desc: t.cards.items.desc,
       icon: "category",
-      iconBoxClass: "bg-light-surface-variant text-light-primary",
       badge: t.homeUserAdminBadge,
     },
     {
@@ -53,7 +68,6 @@ export function HomeView({
       title: t.cards.in.title,
       desc: t.cards.in.desc,
       icon: "add_box",
-      iconBoxClass: "bg-success-container text-on-success-container",
       badge: t.homeUserAdminBadge,
     },
     {
@@ -61,7 +75,6 @@ export function HomeView({
       title: t.cards.out.title,
       desc: t.cards.out.desc,
       icon: "indeterminate_check_box",
-      iconBoxClass: "bg-warning-container text-on-warning-container",
       badge: t.homeUserAdminBadge,
     },
     {
@@ -69,7 +82,6 @@ export function HomeView({
       title: t.cards.stock.title,
       desc: t.cards.stock.desc,
       icon: "shelves",
-      iconBoxClass: "bg-light-surface-variant text-light-primary",
       badge: t.homeStockBadge,
     },
     {
@@ -77,7 +89,6 @@ export function HomeView({
       title: t.cards.users.title,
       desc: t.cards.users.desc,
       icon: "manage_accounts",
-      iconBoxClass: "bg-light-surface-variant text-light-primary",
       badge: t.homeAdminOnlyBadge,
       adminOnly: true,
     },
@@ -86,7 +97,6 @@ export function HomeView({
       title: t.cards.log.title,
       desc: t.cards.log.desc,
       icon: "receipt_long",
-      iconBoxClass: "bg-light-surface-variant text-light-primary",
       badge: t.homeAdminOnlyBadge,
       adminOnly: true,
     },
@@ -95,7 +105,6 @@ export function HomeView({
       title: t.cards.backup.title,
       desc: t.cards.backup.desc,
       icon: "backup",
-      iconBoxClass: "bg-light-surface-variant text-light-primary",
       badge: t.homeAdminOnlyBadge,
       adminOnly: true,
     },
@@ -105,27 +114,27 @@ export function HomeView({
     <section className="flex flex-col gap-6">
       {/* Beginner Friendly Guide + Quick Stats */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col justify-between gap-3">
+        <div className="lg:col-span-7 bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col justify-between gap-3">
           <div>
             <h2 className="font-headline text-headline-md text-light-on-surface">
               {t.homeGuideTitle}
             </h2>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-light-outline-variant">
-            <div className="flex items-center gap-2 text-body-sm text-light-on-surface">
-              <span className="w-6 h-6 rounded bg-light-surface-variant text-light-primary font-mono text-mono-md flex items-center justify-center shrink-0">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-light-outline-variant">
+            <div className="flex items-center gap-2.5 text-body-sm text-light-on-surface">
+              <span className="w-6 h-6 rounded-md bg-light-surface-variant text-light-primary font-mono text-mono-md flex items-center justify-center shrink-0">
                 1
               </span>
               <span>{t.step1}</span>
             </div>
-            <div className="flex items-center gap-2 text-body-sm text-light-on-surface">
-              <span className="w-6 h-6 rounded bg-light-surface-variant text-light-primary font-mono text-mono-md flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-2.5 text-body-sm text-light-on-surface">
+              <span className="w-6 h-6 rounded-md bg-light-surface-variant text-light-primary font-mono text-mono-md flex items-center justify-center shrink-0">
                 2
               </span>
               <span>{t.step2}</span>
             </div>
-            <div className="flex items-center gap-2 text-body-sm text-light-on-surface">
-              <span className="w-6 h-6 rounded bg-light-surface-variant text-light-primary font-mono text-mono-md flex items-center justify-center shrink-0">
+            <div className="flex items-center gap-2.5 text-body-sm text-light-on-surface">
+              <span className="w-6 h-6 rounded-md bg-light-surface-variant text-light-primary font-mono text-mono-md flex items-center justify-center shrink-0">
                 3
               </span>
               <span>{t.step3}</span>
@@ -133,7 +142,7 @@ export function HomeView({
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col justify-between gap-3">
+        <div className="lg:col-span-5 bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between">
             <span className="font-label text-label-lg text-light-on-surface-variant">
               {t.statusTitle}
@@ -142,7 +151,7 @@ export function HomeView({
               analytics
             </span>
           </div>
-          <div className="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+          <div className="p-3 rounded-lg bg-light-surface-container-low border border-light-outline-variant">
             <div className="text-body-sm text-light-on-surface-variant">{t.statItemsLabel}</div>
             <div className="font-mono text-headline-sm text-light-primary tabular-nums whitespace-nowrap">
               {stats.active_products.toLocaleString()} / {stats.max_products.toLocaleString()}
@@ -153,7 +162,7 @@ export function HomeView({
 
       {/* Admin Backup Reminder Banner */}
       {isAdmin && needsBackup && !backupReminderDismissed && (
-        <div className="bg-warning-container/60 border border-warning rounded p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-warning-container/60 border border-warning rounded-xl mac-card p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <span className="material-symbols-outlined text-headline-md text-warning shrink-0" aria-hidden="true">
               cloud_upload
@@ -170,15 +179,15 @@ export function HomeView({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setBackupReminderDismissed(true)}
-              className="px-3 py-2 rounded border border-warning/40 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm hover:bg-light-surface-container-low"
+              onClick={handleDismissBackupReminder}
+              className="px-3 py-2 rounded-lg border border-warning/40 bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm hover:bg-light-surface-container-low transition-colors duration-state-change"
             >
               {t.remindLater}
             </button>
             <button
               type="button"
               onClick={() => onNavigate("backup")}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change active:scale-[0.98]"
             >
               <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
                 backup
@@ -190,7 +199,7 @@ export function HomeView({
       )}
 
       {/* Low Stock Items Alert Window */}
-      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col gap-3">
+      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-light-outline-variant pb-3">
           <div className="flex items-center gap-2.5">
             <span className="material-symbols-outlined text-headline-md text-warning" aria-hidden="true">
@@ -201,7 +210,7 @@ export function HomeView({
             </h2>
           </div>
           <span
-            className={`font-label text-label-sm px-2.5 py-0.5 rounded tabular-nums ${
+            className={`font-label text-label-sm px-2.5 py-0.5 rounded-md tabular-nums ${
               lowStockItems.length === 0
                 ? "bg-success-container text-on-success-container"
                 : "bg-warning-container text-on-warning-container"
@@ -218,7 +227,7 @@ export function HomeView({
             {lowStockItems.map((item) => (
               <div
                 key={item.id}
-                className="p-3 rounded border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3"
+                className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-3"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <ProductThumb src={item.image_data_url} alt={item.name} sizeClass="w-12 h-12" />
@@ -234,7 +243,7 @@ export function HomeView({
                 <button
                   type="button"
                   onClick={() => onRestockItem(item.id)}
-                  className="shrink-0 px-2.5 py-1.5 rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change"
+                  className="shrink-0 px-2.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-colors duration-state-change active:scale-[0.98]"
                 >
                   {t.dynRestock}
                 </button>
@@ -254,29 +263,27 @@ export function HomeView({
               type="button"
               disabled={locked}
               onClick={() => !locked && onNavigate(card.id)}
-              className={`text-left bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col justify-between gap-4 transition-colors duration-state-change h-full ${
+              className={`group text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col justify-between gap-4 transition-colors duration-state-change h-full ${
                 locked
                   ? "opacity-60 cursor-not-allowed"
                   : "hover:border-light-primary hover:bg-light-surface-container-low cursor-pointer"
               }`}
             >
               <div className="flex items-start justify-between gap-3 w-full">
-                <div
-                  className={`w-11 h-11 rounded flex items-center justify-center shrink-0 ${card.iconBoxClass}`}
-                >
-                  <span className="material-symbols-outlined text-headline-lg" aria-hidden="true">
+                <div className="w-10 h-10 rounded-lg bg-light-surface-container-low text-light-on-surface-variant group-hover:bg-light-surface-variant group-hover:text-light-primary flex items-center justify-center shrink-0 transition-colors duration-state-change">
+                  <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
                     {card.icon}
                   </span>
                 </div>
                 <span
-                  className={`font-label text-label-sm px-2 py-0.5 rounded inline-flex items-center gap-1 ${
+                  className={`font-label text-label-sm px-2 py-0.5 rounded-md inline-flex items-center gap-1 ${
                     card.adminOnly
-                      ? "bg-warning-container text-on-warning-container"
+                      ? "bg-light-surface-variant text-light-primary"
                       : "bg-light-surface-container text-light-on-surface-variant"
                   }`}
                 >
                   {locked && (
-                    <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                    <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
                       lock
                     </span>
                   )}
@@ -284,7 +291,7 @@ export function HomeView({
                 </span>
               </div>
               <div>
-                <h3 className="font-headline text-headline-md text-light-on-surface mb-1">
+                <h3 className="font-headline text-headline-md text-light-on-surface group-hover:text-light-primary transition-colors duration-state-change mb-1">
                   {card.title}
                 </h3>
                 <p className="text-body-md text-light-on-surface-variant">{card.desc}</p>

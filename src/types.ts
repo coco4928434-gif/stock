@@ -45,6 +45,7 @@ export interface ProductsResponse {
   items: ProductDto[];
   active_count: number;
   max_limit: number;
+  next_item_code: string;
 }
 
 export interface StockPageResponse {

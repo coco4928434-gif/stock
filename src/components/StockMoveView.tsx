@@ -3,6 +3,7 @@ import { api, extractErrorMessage } from "../api";
 import { getT } from "../i18n";
 import type { Lang, ProductDto, TimeResult } from "../types";
 import { ConfirmModal } from "./ConfirmModal";
+import { LiveClock } from "./LiveClock";
 import { ProductThumb } from "./ProductThumb";
 
 interface StockMoveViewProps {
@@ -57,13 +58,22 @@ export function StockMoveView({
     [items, selectedId]
   );
 
-  const parsedQty = Number.parseInt(qtyInput, 10);
-  const isValidQty = Number.isInteger(parsedQty) && parsedQty > 0;
+  // Strict positive integer check (rejects "1e2", "1.5", "-3", etc.)
+  const trimmedQty = qtyInput.trim();
+  const isStrictInt = /^\d+$/.test(trimmedQty);
+  const parsedQty = isStrictInt ? Number.parseInt(trimmedQty, 10) : NaN;
+  const isValidQty = isStrictInt && Number.isSafeInteger(parsedQty) && parsedQty > 0;
   const exceedsStock =
     !isIn && selectedProduct !== null && isValidQty && parsedQty > selectedProduct.quantity;
+  const projectedBalance =
+    selectedProduct !== null && isValidQty && !exceedsStock
+      ? isIn
+        ? selectedProduct.quantity + parsedQty
+        : selectedProduct.quantity - parsedQty
+      : null;
 
   async function executeMove() {
-    if (!selectedProduct || !isValidQty) return;
+    if (!selectedProduct || !isValidQty || submitting) return;
     setSubmitting(true);
     try {
       const result = isIn
@@ -72,6 +82,9 @@ export function StockMoveView({
 
       setQtyInput("");
       setNoteInput("");
+      if (!isIn && result.product.quantity === 0) {
+        setSelectedId(null);
+      }
       await onRefresh();
       const sourceLabel =
         result.time_info.time_source === "NTP"
@@ -85,7 +98,7 @@ export function StockMoveView({
           : `${isIn ? "รับของเข้า" : "ตัดของ"} "${result.product.name}" จำนวน ${isIn ? "+" : "-"}${parsedQty} ${result.product.unit} สำเร็จ (คงเหลือ ${result.product.quantity} | ${sourceLabel})`
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setSubmitting(false);
     }
@@ -93,6 +106,7 @@ export function StockMoveView({
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     if (!selectedProduct) {
       onToast(
         isEn ? "Please select an item card first" : "กรุณาคลิกเลือกการ์ดของใช้ที่ต้องการทำรายการ",
@@ -130,12 +144,12 @@ export function StockMoveView({
   return (
     <section className="flex flex-col gap-6">
       {/* Header + Real-time Search */}
-      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div
-            className={`w-11 h-11 rounded flex items-center justify-center shrink-0 ${
+            className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
               isIn
-                ? "bg-success-container text-on-success-container"
+                ? "bg-light-surface-variant text-light-primary"
                 : "bg-warning-container text-on-warning-container"
             }`}
           >
@@ -165,7 +179,7 @@ export function StockMoveView({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t.searchItemsPh}
-            className="w-full rounded border border-light-outline bg-light-surface-container-lowest pl-10 pr-3.5 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+            className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest pl-10 pr-3.5 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
           />
         </div>
       </div>
@@ -174,7 +188,7 @@ export function StockMoveView({
         {/* Card Grid */}
         <div className="lg:col-span-2">
           {filteredItems.length === 0 ? (
-            <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-10 text-center text-body-md text-light-on-surface-variant">
+            <div className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-10 text-center text-body-md text-light-on-surface-variant">
               {items.length === 0
                 ? isEn
                   ? "No items available. Add items in Menu 1 first."
@@ -194,17 +208,27 @@ export function StockMoveView({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setSelectedId(item.id)}
-                    className={`text-left rounded border p-4 flex items-center gap-3.5 transition-colors duration-state-change ${
-                      isSelected
-                        ? "border-light-primary bg-light-surface-variant/60 ring-2 ring-light-primary/30"
-                        : "border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low hover:border-light-primary/60"
-                    } ${outDisabled ? "opacity-65" : ""}`}
+                    disabled={outDisabled}
+                    onClick={() => !outDisabled && setSelectedId(item.id)}
+                    className={`text-left rounded-xl mac-card border p-4 flex items-center gap-3.5 transition-colors duration-state-change ${
+                      outDisabled
+                        ? "border-light-outline-variant bg-light-surface-container-low opacity-60 cursor-not-allowed"
+                        : isSelected
+                          ? "border-light-primary bg-light-surface-variant/60 ring-2 ring-light-primary/30"
+                          : "border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low hover:border-light-primary/60"
+                    }`}
                   >
                     <ProductThumb src={item.image_data_url} alt={item.name} sizeClass="w-16 h-16" />
                     <div className="min-w-0 flex-1">
-                      <div className="font-headline text-headline-sm text-light-on-surface truncate">
-                        {item.name}
+                      <div className="flex items-center gap-2">
+                        <div className="font-headline text-headline-sm text-light-on-surface truncate">
+                          {item.name}
+                        </div>
+                        {outDisabled && (
+                          <span className="shrink-0 font-label text-label-sm px-1.5 py-0.5 rounded-md bg-light-error-container text-light-on-error-container">
+                            {isEn ? "Out of stock" : "หมด"}
+                          </span>
+                        )}
                       </div>
                       <div className="text-body-sm text-light-on-surface-variant truncate font-mono">
                         {item.item_code}
@@ -215,7 +239,7 @@ export function StockMoveView({
                           {t.dynLeft}:
                         </span>
                         <span
-                          className={`font-mono text-mono-md tabular-nums px-2 py-0.5 rounded ${
+                          className={`font-mono text-mono-md tabular-nums px-2 py-0.5 rounded-md ${
                             item.quantity === 0
                               ? "bg-light-error-container text-light-on-error-container"
                               : isLow
@@ -227,7 +251,7 @@ export function StockMoveView({
                         </span>
                       </div>
                     </div>
-                    {isSelected && (
+                    {isSelected && !outDisabled && (
                       <span
                         className="material-symbols-outlined text-headline-md text-light-primary shrink-0"
                         aria-hidden="true"
@@ -245,7 +269,7 @@ export function StockMoveView({
         {/* Action Panel */}
         <form
           onSubmit={handleSubmit}
-          className="bg-light-surface-container-lowest border border-light-outline-variant rounded p-5 flex flex-col gap-4 lg:sticky lg:top-6"
+          className="bg-light-surface-container-lowest border border-light-outline-variant rounded-xl mac-card p-5 flex flex-col gap-4 lg:sticky lg:top-20"
         >
           <h3 className="font-headline text-headline-sm text-light-on-surface border-b border-light-outline-variant pb-3">
             {isIn
@@ -258,7 +282,7 @@ export function StockMoveView({
           </h3>
 
           {selectedProduct ? (
-            <div className="p-3 rounded border border-light-outline-variant bg-light-surface-container-low flex items-center gap-3">
+            <div className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center gap-3">
               <ProductThumb
                 src={selectedProduct.image_data_url}
                 alt={selectedProduct.name}
@@ -277,8 +301,8 @@ export function StockMoveView({
               </div>
             </div>
           ) : (
-            <div className="p-4 rounded border border-dashed border-light-outline-variant bg-light-surface-container-low text-center text-body-sm text-light-on-surface-variant">
-              {isEn ? "Select an item card on the left" : "คลิกเลือกการ์ดสินค้าจากด้านซ้าย"}
+            <div className="p-4 rounded-lg border border-dashed border-light-outline-variant bg-light-surface-container-low text-center text-body-sm text-light-on-surface-variant">
+              {isEn ? "Select an item card on the left" : "คลิกเลือกการ์ดของใช้จากด้านซ้าย"}
             </div>
           )}
 
@@ -295,9 +319,27 @@ export function StockMoveView({
               value={qtyInput}
               onChange={(e) => setQtyInput(e.target.value)}
               placeholder={isIn ? t.inQtyPh : t.outQtyPh}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 font-mono text-mono-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             />
           </label>
+
+          {/* Live Balance After Preview */}
+          {projectedBalance !== null && selectedProduct && (
+            <div className="p-3 rounded-lg border border-light-outline-variant bg-light-surface-container-low flex items-center justify-between gap-2">
+              <span className="text-body-sm text-light-on-surface-variant">
+                {isEn ? "Balance after" : "คงเหลือหลังทำรายการ"}
+              </span>
+              <span
+                className={`font-mono text-mono-md font-semibold tabular-nums ${
+                  projectedBalance < selectedProduct.min_qty
+                    ? "text-warning"
+                    : "text-light-primary"
+                }`}
+              >
+                {projectedBalance.toLocaleString()} {selectedProduct.unit}
+              </span>
+            </div>
+          )}
 
           <label className="flex flex-col gap-1.5">
             <span className="font-label text-label-lg text-light-on-surface">
@@ -308,31 +350,34 @@ export function StockMoveView({
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
               placeholder={isIn ? t.inNotePh : t.outNotePh}
-              className="w-full rounded border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
+              className="w-full rounded-lg border border-light-outline bg-light-surface-container-lowest px-3.5 py-2.5 text-body-md text-light-on-surface placeholder:text-light-outline focus:border-light-primary focus:ring-1 focus:ring-light-primary"
             />
           </label>
 
           {exceedsStock && selectedProduct && (
-            <div className="p-3 rounded bg-light-error-container border border-light-error text-body-sm text-light-on-error-container">
+            <div className="p-3 rounded-lg bg-light-error-container border border-light-error text-body-sm text-light-on-error-container">
               {isEn
                 ? `Insufficient stock! Only ${selectedProduct.quantity.toLocaleString()} ${selectedProduct.unit} remaining.`
                 : `สินค้าไม่พอ! คงเหลือเพียง ${selectedProduct.quantity.toLocaleString()} ${selectedProduct.unit} (ห้ามตัดจนสต็อกติดลบ)`}
             </div>
           )}
 
-          <div className="p-3 rounded bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-2">
+          <div className="p-3 rounded-lg bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-2">
             <span className="text-body-sm text-light-on-surface-variant">
               {t.ntpRefLabel} ({timeStatus.time_source})
             </span>
-            <span className="font-mono text-mono-sm text-light-primary tabular-nums">
-              {timeStatus.display_timestamp}
-            </span>
+            <LiveClock
+              offsetMs={timeStatus.offset_ms}
+              timeSource={timeStatus.time_source}
+              lang={lang}
+              variant="inline"
+            />
           </div>
 
           <button
             type="submit"
             disabled={!selectedProduct || !isValidQty || exceedsStock || submitting}
-            className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded font-label text-label-lg transition-colors duration-state-change disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg font-label text-label-lg transition-all duration-state-change active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${
               isIn
                 ? "bg-light-primary text-light-on-primary hover:bg-light-primary-container"
                 : "bg-light-secondary text-light-on-secondary hover:opacity-90"
@@ -359,6 +404,7 @@ export function StockMoveView({
         open={confirmOutOpen}
         lang={lang}
         tone="warning"
+        busy={submitting}
         title={isEn ? "Confirm Stock Out" : "ทวนซ้ำก่อนตัดของ"}
         message={
           selectedProduct

@@ -1,9 +1,14 @@
 import { save } from "@tauri-apps/plugin-dialog";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, extractErrorMessage } from "../api";
 import { getActionLabel } from "../i18n";
 import type { Lang, LogEntryDto, ProductDto } from "../types";
+import {
+  formatDisplayDate,
+  formatDisplayDateTime,
+  formatLocalDisplayNow,
+} from "./LiveClock";
 
 interface PrintReportModalProps {
   open: boolean;
@@ -11,7 +16,11 @@ interface PrintReportModalProps {
   items: ProductDto[];
   logs: LogEntryDto[];
   actorUsername: string;
-  currentTimestamp: string;
+  timeOffsetMs?: number;
+  currentTimestamp?: string;
+  search?: string;
+  actionFilter?: string;
+  lowOnly?: boolean;
   lang: Lang;
   onClose: () => void;
   onToast: (msg: string, type?: "success" | "error") => void;
@@ -23,93 +32,190 @@ export function PrintReportModal({
   items,
   logs,
   actorUsername,
+  timeOffsetMs = 0,
   currentTimestamp,
+  search = "",
+  actionFilter = "",
+  lowOnly = false,
   lang,
   onClose,
   onToast,
 }: PrintReportModalProps) {
-  const today = currentTimestamp.slice(0, 10);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [fetchedLogs, setFetchedLogs] = useState<LogEntryDto[]>(logs);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [printedAt, setPrintedAt] = useState(
+    () => currentTimestamp ?? formatLocalDisplayNow(timeOffsetMs)
+  );
 
-  const filteredLogs = useMemo(() => {
-    if (mode !== "log") return [];
-    return logs.filter((l) => {
-      const day = l.timestamp.slice(0, 10);
-      if (dateFrom && day < dateFrom) return false;
-      if (dateTo && day > dateTo) return false;
-      return true;
+  const handleClose = useCallback(() => {
+    setDateFrom("");
+    setDateTo("");
+    onClose();
+  }, [onClose]);
+
+  // Toggle body class for @media print so normal Ctrl+P works when modal is closed
+  useEffect(() => {
+    document.body.classList.toggle("printing-report", open);
+    return () => {
+      document.body.classList.remove("printing-report");
+    };
+  }, [open]);
+
+  // Refresh printed timestamp whenever modal opens
+  useEffect(() => {
+    if (open) {
+      setPrintedAt(currentTimestamp ?? formatLocalDisplayNow(timeOffsetMs));
+    }
+  }, [open, currentTimestamp, timeOffsetMs]);
+
+  // Escape key to close modal
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        handleClose();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [open, handleClose]);
+
+  // Dynamically query logs when Log mode modal is open or filters/dates change
+  useEffect(() => {
+    if (!open || mode !== "log") return;
+    let cancelled = false;
+    setLoadingLogs(true);
+    api
+      .listLogs(search, actionFilter, dateFrom, dateTo, 500)
+      .then((res) => {
+        if (!cancelled) {
+          setFetchedLogs(res.logs);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFetchedLogs(logs);
+          onToast(extractErrorMessage(err, lang), "error");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingLogs(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, search, actionFilter, dateFrom, dateTo, logs, lang, onToast]);
+
+  const filteredStockItems = useMemo(() => {
+    if (mode !== "stock") return [];
+    const q = search.trim().toLowerCase();
+    return items.filter((item) => {
+      if (lowOnly && item.quantity >= item.min_qty) return false;
+      if (!q) return true;
+      return (
+        item.item_code.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q)
+      );
     });
-  }, [mode, logs, dateFrom, dateTo]);
+  }, [mode, items, search, lowOnly]);
 
   if (!open) return null;
 
   const isEn = lang === "en";
+  const todayFileDate = (() => {
+    const d = new Date(Date.now() + timeOffsetMs);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`;
+  })();
 
   async function handleExportXlsx() {
-    const prefix = mode === "stock" ? "stockflow-stock" : "stockflow-log";
-    const dest = await save({
-      title:
-        mode === "stock"
-          ? isEn
-            ? "Save Stock Report as Excel"
-            : "บันทึกรายงานยอดคงเหลือเป็น Excel"
-          : isEn
-            ? "Save Activity Log as Excel"
-            : "บันทึกประวัติ LOG เป็น Excel",
-      defaultPath: `${prefix}-${today}.xlsx`,
-      filters: [{ name: "Excel Workbook", extensions: ["xlsx"] }],
-    });
-    if (!dest) return;
-
+    if (exporting) return;
     setExporting(true);
     try {
+      const prefix = mode === "stock" ? "stockflow-stock" : "stockflow-log";
+      const dest = await save({
+        title:
+          mode === "stock"
+            ? isEn
+              ? "Save Stock Report as Excel"
+              : "บันทึกรายงานยอดคงเหลือเป็น Excel"
+            : isEn
+              ? "Save Activity Log as Excel"
+              : "บันทึกประวัติการทำงานเป็น Excel",
+        defaultPath: `${prefix}-${todayFileDate}.xlsx`,
+        filters: [{ name: "Excel Workbook", extensions: ["xlsx"] }],
+      });
+      if (!dest) return;
+
       const count =
         mode === "stock"
-          ? await api.exportStockXlsx(dest)
-          : await api.exportLogsXlsx(dest);
+          ? await api.exportStockXlsx(dest, search, lowOnly)
+          : await api.exportLogsXlsx(dest, search, actionFilter, dateFrom, dateTo);
       onToast(
         isEn
           ? `Exported Excel (${count.toLocaleString()} rows) successfully`
           : `ส่งออกไฟล์ Excel (${count.toLocaleString()} รายการ) เรียบร้อยแล้ว`
       );
     } catch (err) {
-      onToast(extractErrorMessage(err), "error");
+      onToast(extractErrorMessage(err, lang), "error");
     } finally {
       setExporting(false);
     }
   }
 
-  function handleCopyTsv() {
+  async function handleCopyTsv() {
     let tsv = "";
     if (mode === "stock") {
-      const header = ["ลำดับ", "รหัส", "ชื่อของใช้", "คงเหลือ", "หน่วยนับ", "สถานะ"].join("\t");
-      const rows = items.map((item, idx) => [
-        idx + 1,
-        item.item_code,
-        item.name,
-        item.quantity,
-        item.unit,
-        item.quantity < item.min_qty ? `ใกล้หมด (< ${item.min_qty})` : "ปกติ",
-      ].join("\t"));
+      const header = (
+        isEn
+          ? ["#", "Code", "Item Name", "In Stock", "Unit", "Status"]
+          : ["ลำดับ", "รหัส", "ชื่อของใช้", "คงเหลือ", "หน่วยนับ", "สถานะ"]
+      ).join("\t");
+      const rows = filteredStockItems.map((item, idx) =>
+        [
+          idx + 1,
+          item.item_code,
+          item.name,
+          item.quantity,
+          item.unit,
+          item.quantity < item.min_qty
+            ? isEn
+              ? `Low (< ${item.min_qty})`
+              : `ใกล้หมด (< ${item.min_qty})`
+            : isEn
+              ? "Normal"
+              : "ปกติ",
+        ].join("\t")
+      );
       tsv = [header, ...rows].join("\n");
     } else {
-      const header = ["ลำดับ", "วันเวลา", "ผู้ใช้งาน", "ประเภท", "สินค้า/เป้าหมาย", "รายละเอียด", "เปลี่ยนแปลง", "คงเหลือ"].join("\t");
-      const rows = filteredLogs.map((l, idx) => [
-        idx + 1,
-        l.timestamp.replace("T", " ").slice(0, 19),
-        l.actor_username,
-        getActionLabel(l.action_type, lang),
-        l.target_name,
-        l.detail,
-        l.quantity_change ?? "-",
-        l.quantity_after ?? "-",
-      ].join("\t"));
+      const header = (
+        isEn
+          ? ["#", "Timestamp", "User", "Action", "Target", "Details", "Change", "Balance"]
+          : ["ลำดับ", "วันเวลา", "ผู้ใช้งาน", "ประเภท", "ของใช้/เป้าหมาย", "รายละเอียด", "เปลี่ยนแปลง", "คงเหลือ"]
+      ).join("\t");
+      const rows = fetchedLogs.map((l, idx) =>
+        [
+          idx + 1,
+          formatDisplayDateTime(l.timestamp),
+          l.actor_username,
+          getActionLabel(l.action_type, lang),
+          l.target_name,
+          l.detail,
+          l.quantity_change ?? "-",
+          l.quantity_after ?? "-",
+        ].join("\t")
+      );
       tsv = [header, ...rows].join("\n");
     }
     try {
-      navigator.clipboard.writeText(tsv);
+      await navigator.clipboard.writeText(tsv);
       onToast(
         isEn
           ? "Copied table for Excel/Word"
@@ -123,36 +229,36 @@ export function PrintReportModal({
   const rangeLabel =
     dateFrom || dateTo
       ? isEn
-        ? `Range: ${dateFrom || "Start"} to ${dateTo || "Now"}`
-        : `ช่วงวันที่: ${dateFrom || "เริ่มต้น"} ถึง ${dateTo || "ปัจจุบัน"}`
+        ? `Range: ${dateFrom ? formatDisplayDate(dateFrom) : "Start"} to ${dateTo ? formatDisplayDate(dateTo) : "Now"}`
+        : `ช่วงวันที่: ${dateFrom ? formatDisplayDate(dateFrom) : "เริ่มต้น"} ถึง ${dateTo ? formatDisplayDate(dateTo) : "ปัจจุบัน"}`
       : isEn
         ? "Range: All dates"
         : "ช่วงวันที่: ทั้งหมด";
 
   const paperContent = (
-    <div className="bg-white text-slate-900 border border-slate-300 print:border-0 rounded p-6 print:p-0 mx-auto max-w-3xl print:max-w-none flex flex-col gap-4">
+    <div className="bg-white text-slate-900 border border-slate-300 print:border-0 rounded p-6 print:p-0 mx-auto max-w-3xl print:max-w-none print:w-full flex flex-col gap-4 print:block print:space-y-4">
       <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-3">
-        <div>
+        <div className="min-w-0">
           <div className="font-headline text-headline-md text-slate-900">
             {mode === "stock"
               ? isEn
-                ? "StockFlow TH — Inventory Balance Report"
-                : "รายงานยอดคงเหลือคลังของใช้ StockFlow TH"
+                ? "StockFlow — Inventory Balance Report"
+                : "รายงานยอดคงเหลือคลังของใช้ StockFlow"
               : isEn
-                ? "StockFlow TH — Activity Log Report"
-                : "รายงานบันทึกประวัติการทำงาน StockFlow TH"}
+                ? "StockFlow — Activity Log Report"
+                : "รายงานบันทึกประวัติการทำงาน StockFlow"}
           </div>
           <div className="text-body-sm text-slate-600 mt-0.5">
             {mode === "stock"
               ? isEn
-                ? `Total ${items.length.toLocaleString()} items`
-                : `จำนวนรายการทั้งหมด ${items.length.toLocaleString()} รายการ`
-              : `${rangeLabel} (${filteredLogs.length.toLocaleString()} ${isEn ? "rows" : "รายการ"})`}
+                ? `Total ${filteredStockItems.length.toLocaleString()} items${lowOnly ? " (Low stock only)" : ""}`
+                : `จำนวนรายการทั้งหมด ${filteredStockItems.length.toLocaleString()} รายการ${lowOnly ? " (เฉพาะของใกล้หมด)" : ""}`
+              : `${rangeLabel} (${fetchedLogs.length.toLocaleString()} ${isEn ? "rows" : "รายการ"})`}
           </div>
         </div>
-        <div className="text-right text-body-sm text-slate-600 font-mono">
+        <div className="text-right text-body-sm text-slate-600 font-mono shrink-0">
           <div>
-            {isEn ? "Printed:" : "พิมพ์เมื่อ:"} {currentTimestamp}
+            {isEn ? "Printed:" : "พิมพ์เมื่อ:"} {printedAt}
           </div>
           <div>
             {isEn ? "Prepared by:" : "ผู้จัดทำ:"} {actorUsername}
@@ -160,43 +266,62 @@ export function PrintReportModal({
         </div>
       </div>
 
-      <table className="w-full text-left border-collapse border border-slate-300">
+      <table className="w-full table-fixed text-left border-collapse border border-slate-300">
+        {mode === "stock" ? (
+          <colgroup>
+            <col className="w-[6%]" />
+            <col className="w-[15%]" />
+            <col className="w-[35%]" />
+            <col className="w-[13%]" />
+            <col className="w-[11%]" />
+            <col className="w-[20%]" />
+          </colgroup>
+        ) : (
+          <colgroup>
+            <col className="w-[6%]" />
+            <col className="w-[19%]" />
+            <col className="w-[13%]" />
+            <col className="w-[17%]" />
+            <col className="w-[34%]" />
+            <col className="w-[11%]" />
+          </colgroup>
+        )}
         <thead className="bg-slate-100">
           {mode === "stock" ? (
             <tr>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">#</th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm text-center">#</th>
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Code" : "รหัส"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Item Name" : "ชื่อของใช้"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm text-right">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm text-right">
                 {isEn ? "In Stock" : "คงเหลือ"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Unit" : "หน่วยนับ"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Status" : "สถานะ"}
               </th>
             </tr>
           ) : (
             <tr>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">#</th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm text-center">#</th>
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Timestamp" : "วันเวลา"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "User" : "ผู้ใช้งาน"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Action" : "ประเภท"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm">
                 {isEn ? "Details" : "รายละเอียด"}
               </th>
-              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm text-right">
+              <th className="border border-slate-300 px-2 print:px-1.5 py-2 print:py-1.5 font-label text-label-sm text-right">
                 {isEn ? "Qty" : "จำนวน"}
               </th>
             </tr>
@@ -204,66 +329,86 @@ export function PrintReportModal({
         </thead>
         <tbody className="divide-y divide-slate-200">
           {mode === "stock" ? (
-            items.map((item, idx) => {
-              const isLow = item.quantity < item.min_qty;
-              return (
-                <tr key={item.id}>
-                  <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-center">
-                    {idx + 1}
-                  </td>
-                  <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm">
-                    {item.item_code}
-                  </td>
-                  <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                    {item.name}
-                  </td>
-                  <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-right">
-                    {item.quantity.toLocaleString()}
-                  </td>
-                  <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                    {item.unit}
-                  </td>
-                  <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                    {isLow
-                      ? isEn
-                        ? `Low (< ${item.min_qty})`
-                        : `ใกล้หมด (< ${item.min_qty})`
-                      : isEn
-                        ? "Normal"
-                        : "ปกติ"}
-                  </td>
-                </tr>
-              );
-            })
-          ) : filteredLogs.length === 0 ? (
+            filteredStockItems.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={6}
+                  className="border border-slate-200 px-3 py-6 text-center text-body-md text-slate-500"
+                >
+                  {isEn ? "No matching items" : "ไม่พบรายการของใช้ตามเงื่อนไขที่เลือก"}
+                </td>
+              </tr>
+            ) : (
+              filteredStockItems.map((item, idx) => {
+                const isLow = item.quantity < item.min_qty;
+                return (
+                  <tr key={item.id}>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm text-center">
+                      {idx + 1}
+                    </td>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm break-words">
+                      {item.item_code}
+                    </td>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
+                      {item.name}
+                    </td>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm text-right break-words">
+                      {item.quantity.toLocaleString()}
+                    </td>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
+                      {item.unit}
+                    </td>
+                    <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
+                      {isLow
+                        ? isEn
+                          ? `Low (< ${item.min_qty})`
+                          : `ใกล้หมด (< ${item.min_qty})`
+                        : isEn
+                          ? "Normal"
+                          : "ปกติ"}
+                    </td>
+                  </tr>
+                );
+              })
+            )
+          ) : loadingLogs ? (
             <tr>
               <td
                 colSpan={6}
                 className="border border-slate-200 px-3 py-6 text-center text-body-md text-slate-500"
               >
-                {isEn ? "No logs in selected date range" : "ไม่พบประวัติในช่วงวันที่ที่เลือก"}
+                {isEn ? "Loading logs..." : "กำลังโหลดบันทึกประวัติ..."}
+              </td>
+            </tr>
+          ) : fetchedLogs.length === 0 ? (
+            <tr>
+              <td
+                colSpan={6}
+                className="border border-slate-200 px-3 py-6 text-center text-body-md text-slate-500"
+              >
+                {isEn ? "No logs in selected date range" : "ไม่พบบันทึกประวัติในช่วงวันที่ที่เลือก"}
               </td>
             </tr>
           ) : (
-            filteredLogs.slice(0, 500).map((l, idx) => (
+            fetchedLogs.slice(0, 500).map((l, idx) => (
               <tr key={l.id}>
-                <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-center">
+                <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm text-center">
                   {idx + 1}
                 </td>
-                <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm">
-                  {l.timestamp.replace("T", " ").slice(0, 19)}
+                <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm break-words">
+                  {formatDisplayDateTime(l.timestamp)}
                 </td>
-                <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
                   {l.actor_username}
                 </td>
-                <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
                   {getActionLabel(l.action_type, lang)}
                 </td>
-                <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 text-body-sm break-words">
                   {l.target_name}
                   {l.detail ? ` — ${l.detail}` : ""}
                 </td>
-                <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-right">
+                <td className="border border-slate-200 px-2 print:px-1.5 py-1.5 print:py-1 font-mono text-mono-sm text-right break-words">
                   {l.quantity_change === null
                     ? "-"
                     : l.quantity_change > 0
@@ -276,14 +421,22 @@ export function PrintReportModal({
         </tbody>
       </table>
 
-      <div className="grid grid-cols-2 gap-8 pt-6 mt-2 text-center text-body-sm text-slate-700">
+      <div className="print-avoid-break grid grid-cols-2 gap-8 pt-6 mt-2 text-center text-body-sm text-slate-700">
         <div>
-          <div className="mb-6">ลงชื่อ ......................................................</div>
-          <div>( ผู้จัดทำรายงาน / Prepared by )</div>
+          <div className="mb-6">
+            {isEn
+              ? "Signature ......................................................"
+              : "ลงชื่อ ......................................................"}
+          </div>
+          <div>{isEn ? "( Prepared by )" : "( ผู้จัดทำรายงาน )"}</div>
         </div>
         <div>
-          <div className="mb-6">ลงชื่อ ......................................................</div>
-          <div>( ผู้ตรวจสอบ / Approved by )</div>
+          <div className="mb-6">
+            {isEn
+              ? "Signature ......................................................"
+              : "ลงชื่อ ......................................................"}
+          </div>
+          <div>{isEn ? "( Approved by )" : "( ผู้ตรวจสอบ )"}</div>
         </div>
       </div>
     </div>
@@ -291,140 +444,148 @@ export function PrintReportModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-50 bg-light-inverse-surface/65 flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl bg-light-surface-container-lowest border border-light-outline-variant rounded p-6 flex flex-col gap-4 max-h-[92vh]">
-        <div className="flex items-center justify-between border-b border-light-outline-variant pb-3 shrink-0">
-          <div>
-            <h2 className="font-headline text-headline-md text-light-on-surface">
-              {mode === "stock"
-                ? isEn
-                  ? "Stock Balance Report (A4) & Excel"
-                  : "พิมพ์รายงานยอดคงเหลือคลังของใช้ (A4) / Excel"
-                : isEn
-                  ? "Activity Log Report (A4) & Excel"
-                  : "พิมพ์รายงานบันทึกประวัติ (A4) / Excel"}
-            </h2>
-            <p className="text-body-sm text-light-on-surface-variant">
-              {isEn
-                ? "Export to .xlsx directly or print this A4 report."
-                : "กดส่งออกเป็นไฟล์ Excel (.xlsx) หรือสั่งพิมพ์รายงานหน้ากระดาษ A4 ได้ทันที"}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-light-on-surface-variant hover:text-light-on-surface"
-            aria-label={isEn ? "Close" : "ปิด"}
-          >
-            <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
-              close
-            </span>
-          </button>
-        </div>
-
-        {/* Date Filter for Log Mode */}
-        {mode === "log" && (
-          <div className="flex flex-wrap items-end gap-3 p-3.5 rounded bg-light-surface-container-low border border-light-outline-variant shrink-0">
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-on-surface">
-                {isEn ? "From Date" : "ตั้งแต่วันที่"}
-              </span>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="font-label text-label-sm text-light-on-surface">
-                {isEn ? "To Date" : "ถึงวันที่"}
-              </span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="rounded border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
-              />
-            </label>
+      <div className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="w-full max-w-4xl bg-light-surface-container-lowest border border-light-outline-variant rounded-2xl shadow-mac-sheet p-6 flex flex-col gap-4 max-h-[92vh]"
+        >
+          <div className="flex items-center justify-between border-b border-light-outline-variant pb-3 shrink-0">
+            <div>
+              <h2 className="font-headline text-headline-md text-light-on-surface">
+                {mode === "stock"
+                  ? isEn
+                    ? "Stock Balance Report (A4) & Excel"
+                    : "พิมพ์รายงานยอดคงเหลือคลังของใช้ (A4) / Excel"
+                  : isEn
+                    ? "Activity Log Report (A4) & Excel"
+                    : "พิมพ์รายงานบันทึกประวัติ (A4) / Excel"}
+              </h2>
+              <p className="text-body-sm text-light-on-surface-variant">
+                {isEn
+                  ? "Export to .xlsx directly or print this A4 report."
+                  : "กดส่งออกเป็นไฟล์ Excel (.xlsx) หรือสั่งพิมพ์รายงานหน้ากระดาษ A4 ได้ทันที"}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => {
-                setDateFrom("");
-                setDateTo("");
-              }}
-              className="px-3.5 py-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container text-light-on-surface font-label text-label-sm"
+              onClick={handleClose}
+              className="p-1.5 rounded-lg text-light-on-surface-variant hover:text-light-on-surface hover:bg-light-surface-container-low transition-colors duration-state-change"
+              aria-label={isEn ? "Close" : "ปิด"}
             >
-              {isEn ? "All Dates" : "แสดงทุกวัน"}
+              <span className="material-symbols-outlined text-headline-md" aria-hidden="true">
+                close
+              </span>
             </button>
-            <div className="ml-auto font-mono text-mono-sm text-light-on-surface-variant self-center">
+          </div>
+
+          {/* Date Filter for Log Mode */}
+          {mode === "log" && (
+            <div className="flex flex-wrap items-end gap-3 p-3.5 rounded-xl bg-light-surface-container-low border border-light-outline-variant shrink-0">
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-on-surface">
+                  {isEn ? "From Date" : "ตั้งแต่วันที่"}
+                </span>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className="rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-label text-label-sm text-light-on-surface">
+                  {isEn ? "To Date" : "ถึงวันที่"}
+                </span>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className="rounded-lg border border-light-outline bg-light-surface-container-lowest px-3 py-2 text-body-md text-light-on-surface"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setDateFrom("");
+                  setDateTo("");
+                }}
+                className="px-3.5 py-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors duration-state-change"
+              >
+                {isEn ? "All Dates" : "แสดงทุกวัน"}
+              </button>
+              <div className="ml-auto font-mono text-mono-sm text-light-on-surface-variant self-center">
+                {loadingLogs
+                  ? isEn
+                    ? "Loading..."
+                    : "กำลังโหลด..."
+                  : isEn
+                    ? `${fetchedLogs.length.toLocaleString()} records`
+                    : `พบ ${fetchedLogs.length.toLocaleString()} รายการ`}
+              </div>
+            </div>
+          )}
+
+          {/* Printable A4 Sheet Preview */}
+          <div className="flex-1 overflow-auto border border-light-outline-variant rounded-xl bg-light-surface-container p-4">
+            {paperContent}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <span className="text-body-sm text-light-on-surface-variant">
               {isEn
-                ? `${filteredLogs.length.toLocaleString()} records`
-                : `พบ ${filteredLogs.length.toLocaleString()} รายการ`}
+                ? "Tip: Save .xlsx for spreadsheets or Print A4 for paper filing."
+                : "เคล็ดลับ: กดส่งออก .xlsx เพื่อเปิดใน Excel หรือกดพิมพ์ A4 เพื่อออกเอกสารทันที"}
+            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleClose}
+                className="px-4 py-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-lowest hover:bg-light-surface-container-low text-light-on-surface font-label text-label-sm transition-colors duration-state-change"
+              >
+                {isEn ? "Close" : "ปิด"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyTsv}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors duration-state-change"
+              >
+                <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                  content_copy
+                </span>
+                <span>{isEn ? "Copy Table" : "คัดลอกตาราง"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm transition-colors duration-state-change"
+              >
+                <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                  print
+                </span>
+                <span>{isEn ? "Print A4" : "พิมพ์ A4"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={handleExportXlsx}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container transition-all duration-state-change active:scale-[0.98] disabled:opacity-50"
+              >
+                <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
+                  table_view
+                </span>
+                <span>
+                  {exporting
+                    ? isEn
+                      ? "Exporting..."
+                      : "กำลังส่งออก..."
+                    : isEn
+                      ? "Export .xlsx"
+                      : "ส่งออก Excel (.xlsx)"}
+                </span>
+              </button>
             </div>
           </div>
-        )}
-
-        {/* Printable A4 Sheet Preview */}
-        <div className="flex-1 overflow-auto border border-light-outline-variant rounded bg-light-surface-container p-4">
-          {paperContent}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <span className="text-body-sm text-light-on-surface-variant">
-            {isEn
-              ? "Tip: Save .xlsx for spreadsheets or Print A4 for paper filing."
-              : "เคล็ดลับ: กดส่งออก .xlsx เพื่อเปิดใน Excel หรือกดพิมพ์ A4 เพื่อออกเอกสารทันที"}
-          </span>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface font-label text-label-sm"
-            >
-              {isEn ? "Close" : "ปิด"}
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyTsv}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm"
-            >
-              <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
-                content_copy
-              </span>
-              <span>{isEn ? "Copy Table" : "คัดลอกตาราง"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded border border-light-outline-variant bg-light-surface-container-low hover:bg-light-surface-container text-light-on-surface font-label text-label-sm"
-            >
-              <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
-                print
-              </span>
-              <span>{isEn ? "Print A4" : "พิมพ์ A4"}</span>
-            </button>
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={handleExportXlsx}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-light-primary text-light-on-primary font-label text-label-sm hover:bg-light-primary-container disabled:opacity-50"
-            >
-              <span className="material-symbols-outlined text-label-lg" aria-hidden="true">
-                table_view
-              </span>
-              <span>
-                {exporting
-                  ? isEn
-                    ? "Exporting..."
-                    : "กำลังส่งออก..."
-                  : isEn
-                    ? "Export .xlsx"
-                    : "ส่งออก Excel (.xlsx)"}
-              </span>
-            </button>
-          </div>
-        </div>
         </div>
       </div>
       {createPortal(

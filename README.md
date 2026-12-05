@@ -1,4 +1,4 @@
-# StockFlow TH — โปรแกรมจัดการสต๊อกของใช้ (Portable Desktop App)
+# StockFlow — โปรแกรมจัดการสต๊อกของใช้ (Portable Desktop App)
 
 โปรแกรมจัดการสต๊อกสินค้าและของใช้สำหรับ Windows (Tauri v2 + React + TypeScript + Tailwind CSS + Rust/SQLite) ออกแบบให้ใช้งานง่าย พกพา/ย้ายเครื่องได้ 100% ด้วยไฟล์ `.exe` เดี่ยว และฐานข้อมูล SQLite (`stockflow.db`) ที่วางข้างไฟล์โปรแกรม
 
@@ -21,12 +21,13 @@
    - ค้นหา, กรอง **เฉพาะของใกล้หมด**, พิมพ์รายงาน A4 และส่งออก Excel (`.xlsx`)
 4. **5. บัญชีผู้ใช้ (Users — เฉพาะ Admin)**
    - เพิ่มบัญชีผู้ใช้, กำหนดสิทธิ์ `admin` / `user`, อัปโหลด/เปลี่ยนรูปโปรไฟล์, รีเซ็ตรหัสผ่าน, ลบบัญชี
-   - ป้องกันไม่ให้ Admin ลดสิทธิ์หรือลบบัญชีตัวเอง และป้องกันไม่ให้ระบบไม่เหลือ Admin
+   - บังคับให้ระบบต้องมี **บัญชี Admin ที่ใช้งานได้อย่างน้อย 1 บัญชีเสมอ** (ห้ามลบหรือลดสิทธิ์ Admin คนสุดท้าย และห้ามลบ/ลดสิทธิ์บัญชีตัวเอง)
+   - บัญชีกู้คืนฉุกเฉิน (`administrator`) ถูก **ซ่อนจากรายชื่อผู้ใช้ปกติโดยตั้งใจ** เพื่อความปลอดภัย
 5. **6. บันทึกประวัติ (Activity Log — เฉพาะ Admin)**
    - บันทึกทุกการกระทำสูงสุด **9,999,999 รายการ** (Rolling Log FIFO)
    - ค้นหา, กรองตามประเภท, กรองตามช่วงวันที่ในหน้าตัวอย่าง A4, พิมพ์รายงาน และส่งออกเป็นไฟล์ Excel (`.xlsx`)
 6. **7. สำรอง / กู้คืนข้อมูล (Backup / Restore — เฉพาะ Admin)**
-   - สำรองและกู้คืนได้ทั้งแบบ **ไฟล์ฐานข้อมูล `.db` โดยตรง** และแบบ **ชุดข้อมูล `.json`**
+   - ส่งออกและกู้คืนผ่านหน้าต่างเลือกไฟล์โดยตรงทั้ง **ไฟล์ฐานข้อมูล `.db` (แนะนำ)** และ **ไฟล์ชุดข้อมูล `.json`** (ไม่ต้องคัดลอก/วางข้อความ)
    - แจ้งเตือนบนหน้าหลักเมื่อยังไม่มีการสำรองข้อมูลเกิน 7 วัน
 7. **การปรับแต่งส่วนบุคคล (แถบซ้ายล่าง)**
    - ปรับขนาดตัวอักษร **3 ระดับ (`ก` / `ก+` / `ก++` หรือ `A` / `A+` / `A++`)**
@@ -44,14 +45,19 @@
    - กรอก `Username` (หลีกเลี่ยงชื่อ `administrator` ซึ่งเป็นบัญชีระบบ)
    - กรอก `Password` และยืนยันรหัสผ่าน
    - กด **บันทึกและเริ่มใช้งานโปรแกรม**
-4. **บัญชีระบบฉุกเฉิน (`administrator`):** ระบบจะสร้างบัญชี `administrator` (รหัสผ่านเริ่มต้น `administrator`, สิทธิ์ `admin`, ถูกล็อกถาวร) ไว้คู่กันเพื่อใช้กู้คืนสิทธิ์กรณีลืมรหัส Admin หลัก
+4. **บัญชีระบบฉุกเฉิน (`administrator`):** ระบบจะสร้างบัญชี `administrator` (รหัสผ่านเริ่มต้น `administrator`, สิทธิ์ `admin`, ถูกล็อกถาวร) ไว้คู่กันและซ่อนไว้จากรายชื่อผู้ใช้ปกติโดยตั้งใจ เพื่อใช้กู้คืนสิทธิ์กรณีลืมรหัส Admin หลัก
 5. **การเข้าใช้งานครั้งถัดไป:** ทุกครั้งที่เปิดโปรแกรมจะบังคับเข้าสู่ระบบด้วย `Username` และ `Password` ก่อนเข้าหน้าหลัก
    - สิทธิ์ `admin`: ใช้ได้ครบทั้ง 7 เมนู
    - สิทธิ์ `user`: ใช้ได้เฉพาะเมนู 1, 2, 3, 4 (เมนู 5, 6, 7 จะถูกล็อก)
 
+### ข้อควรทราบในการนำไฟล์ไปใช้งานบน Windows (Deployment)
+- **โฟลเดอร์ที่วางไฟล์ (ห้ามวางใน `C:\Program Files\`):** ต้องวาง `stockflow-th.exe` ในโฟลเดอร์ที่ผู้ใช้มีสิทธิ์เขียนไฟล์ได้ เช่น `D:\StockFlowTH\`, `Desktop` หรือ `Documents` เพื่อให้โปรแกรมสร้างและบันทึกไฟล์ `stockflow.db` ได้
+- **Windows SmartScreen:** หากเปิดครั้งแรกแล้ว Windows แสดงคำเตือน *Windows protected your PC* ให้กด **ข้อมูลเพิ่มเติม (More info)** แล้วเลือก **เรียกใช้ต่อไป (Run anyway)**
+- **WebView2 บน Windows 10:** Windows 11 และ Windows 10 รุ่นใหม่มี WebView2 ติดตั้งมาให้แล้ว แต่สำหรับ Windows 10 รุ่นเก่ามากอาจต้องติดตั้ง **Microsoft Edge WebView2 Runtime** เพิ่มเติม
+
 ### 2. วิธีย้ายเครื่อง (Portable)
 - **วิธีที่ 1 (ก๊อปปี้โฟลเดอร์):** ปิดโปรแกรมให้เรียบร้อย แล้วก๊อปปี้ทั้งโฟลเดอร์ที่มี `stockflow-th.exe` และ `stockflow.db` ไปวางที่เครื่องใหม่แล้วเปิดใช้งานได้ทันที
-- **วิธีที่ 2 (ผ่านเมนู 7):** เข้าเมนู `7. สำรอง / กู้คืนข้อมูล` กด **บันทึกไฟล์ `.db`** หรือ **สำรองข้อมูลทั้งหมด (JSON)** แล้วนำไปกู้คืนบนเครื่องใหม่
+- **วิธีที่ 2 (ผ่านเมนู 7):** เข้าเมนู `7. สำรอง / กู้คืนข้อมูล` กด **ส่งออกไฟล์ฐานข้อมูล (.db) — แนะนำ** หรือ **ส่งออกไฟล์ชุดข้อมูล (.json)** แล้วนำไปกด **เลือกไฟล์กู้คืน (.db)** หรือ **เลือกไฟล์กู้คืน (.json)** บนเครื่องใหม่
 
 ---
 
@@ -68,18 +74,21 @@
 # 1. ติดตั้ง Dependencies ฝั่ง Frontend
 npm.cmd install
 
-# 2. รันโหมดพัฒนา (เปิดหน้าต่าง Desktop พร้อม Hot Reload)
-npm.cmd run tauri dev
+# 2. รันโหมดพัฒนา Desktop App (เปิดหน้าต่าง Tauri พร้อม Hot Reload)
+npm.cmd run dev
 
-# 3. Build และทดสอบฝั่ง Frontend (TypeScript + Vite + Vitest)
+# 3. รันเฉพาะฝั่งเว็บ Frontend ด้วย Vite (สำหรับพัฒนา UI อย่างเดียว)
+npm.cmd run dev:web
+
+# 4. Build และทดสอบฝั่ง Frontend (TypeScript + Vite + Vitest)
 npm.cmd run build
 npm.cmd test
 
-# 4. ทดสอบฝั่ง Rust Backend
+# 5. ทดสอบฝั่ง Rust Backend
 cargo test --manifest-path src-tauri\Cargo.toml
 
-# 5. สร้างไฟล์ .exe แบบ Portable (ไม่ต้องสร้างตัวติดตั้ง)
-.\node_modules\.bin\tauri.cmd build --no-bundle
+# 6. สร้างไฟล์ .exe แบบ Portable (ไม่ต้องสร้างตัวติดตั้ง)
+npm.cmd run build:portable
 # ไฟล์ผลลัพธ์จะอยู่ที่: src-tauri\target\release\stockflow-th.exe
 ```
 
@@ -87,46 +96,41 @@ cargo test --manifest-path src-tauri\Cargo.toml
 
 ## คู่มือ Git: การ Initialize, Commit และ Push ขึ้น GitHub
 
-หากเริ่มต้นโปรเจกต์ใหม่ในโฟลเดอร์ที่ยังไม่มี `.git` ให้ทำตามขั้นตอนนี้ (ใน Windows PowerShell หาก `git` ไม่อยู่ใน PATH ให้ใช้ `"C:\Program Files\Git\cmd\git.exe"`):
+หากเริ่มต้นโปรเจกต์ใหม่ในโฟลเดอร์ที่ยังไม่มี `.git` ให้ใช้คำสั่ง `git` ตามขั้นตอนนี้:
+> **หมายเหตุ (Windows PowerShell):** หากเครื่องยังไม่ได้เพิ่ม `git` ไว้ใน `PATH` สามารถกำหนดตัวแปร `$git = "C:\Program Files\Git\cmd\git.exe"` แล้วเรียกผ่าน `& $git ...` แทน `git ...` ได้
 
 ### 1. ตั้งค่าโปรเจกต์ Git ครั้งแรก (Git Init)
 ```powershell
-$git = "C:\Program Files\Git\cmd\git.exe"
-
 # สร้าง Repository และตั้งชื่อ Branch หลักเป็น main
-& $git init -b main
+git init -b main
 
 # ตั้งชื่อและอีเมลผู้ทำ Commit (ใส่ใน Repo นี้หรือใช้ --global)
-& $git config user.name "your-github-username"
-& $git config user.email "your-email@example.com"
+git config user.name "your-github-username"
+git config user.email "your-email@example.com"
 
 # เชื่อมต่อ Remote Repository บน GitHub
-& $git remote add origin https://github.com/coco4928434-gif/stock.git
+git remote add origin https://github.com/coco4928434-gif/stock.git
 ```
-> **หมายเหตุ:** โปรเจกต์นี้มีไฟล์ `.gitignore` อยู่แล้ว เพื่อกันไม่ให้อัปโหลดโฟลเดอร์ขนาดใหญ่หรือไฟล์ฐานข้อมูลส่วนตัว (`node_modules/`, `dist/`, `src-tauri/target/`, `*.db`) ขึ้น GitHub
+> **หมายเหตุ:** โปรเจกต์นี้มีไฟล์ `.gitignore` อยู่แล้ว เพื่อกันไม่ให้อัปโหลดโฟลเดอร์ขนาดใหญ่ ไฟล์ไบนารี หรือไฟล์ฐานข้อมูลส่วนตัว (`node_modules/`, `dist/`, `src-tauri/target/`, `release/`, `*.exe`, `*.db`) ขึ้น GitHub
 
 ### 2. ขั้นตอน Commit เมื่อแก้ไขโค้ด
 ```powershell
-$git = "C:\Program Files\Git\cmd\git.exe"
-
 # ตรวจสอบไฟล์ที่มีการเปลี่ยนแปลง
-& $git status
+git status
 
 # เพิ่มไฟล์ทั้งหมดที่ต้องการบันทึก
-& $git add .
+git add .
 
 # บันทึก Commit พร้อมข้อความอธิบาย
-& $git commit -m "คำอธิบายสิ่งที่แก้ไข เช่น feat: add feature X"
+git commit -m "คำอธิบายสิ่งที่แก้ไข เช่น feat: add feature X"
 ```
 
 ### 3. ขั้นตอน Push ขึ้น GitHub
 ```powershell
-$git = "C:\Program Files\Git\cmd\git.exe"
-
 # Push ครั้งแรก (ผูก branch main กับ origin/main)
-& $git push -u origin main
+git push -u origin main
 
 # Push ครั้งถัดๆ ไปหลังจาก commit
-& $git push
+git push
 ```
 > **การยืนยันตัวตน GitHub:** หากขึ้นหน้าต่าง **Sign in to GitHub** จาก Git Credential Manager ให้กด **Sign in with your browser** และอนุญาตสิทธิ์ตามหน้าจอ หรือใช้ Personal Access Token (PAT) แทนรหัสผ่านเมื่อระบบถามครับ
