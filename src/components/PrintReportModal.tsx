@@ -1,5 +1,6 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, extractErrorMessage } from "../api";
 import { getActionLabel } from "../i18n";
 import type { Lang, LogEntryDto, ProductDto } from "../types";
@@ -128,8 +129,169 @@ export function PrintReportModal({
         ? "Range: All dates"
         : "ช่วงวันที่: ทั้งหมด";
 
+  const paperContent = (
+    <div className="bg-white text-slate-900 border border-slate-300 print:border-0 rounded p-6 print:p-0 mx-auto max-w-3xl print:max-w-none flex flex-col gap-4">
+      <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-3">
+        <div>
+          <div className="font-headline text-headline-md text-slate-900">
+            {mode === "stock"
+              ? isEn
+                ? "StockFlow TH — Inventory Balance Report"
+                : "รายงานยอดคงเหลือคลังของใช้ StockFlow TH"
+              : isEn
+                ? "StockFlow TH — Activity Log Report"
+                : "รายงานบันทึกประวัติการทำงาน StockFlow TH"}
+          </div>
+          <div className="text-body-sm text-slate-600 mt-0.5">
+            {mode === "stock"
+              ? isEn
+                ? `Total ${items.length.toLocaleString()} items`
+                : `จำนวนรายการทั้งหมด ${items.length.toLocaleString()} รายการ`
+              : `${rangeLabel} (${filteredLogs.length.toLocaleString()} ${isEn ? "rows" : "รายการ"})`}
+          </div>
+        </div>
+        <div className="text-right text-body-sm text-slate-600 font-mono">
+          <div>
+            {isEn ? "Printed:" : "พิมพ์เมื่อ:"} {currentTimestamp}
+          </div>
+          <div>
+            {isEn ? "Prepared by:" : "ผู้จัดทำ:"} {actorUsername}
+          </div>
+        </div>
+      </div>
+
+      <table className="w-full text-left border-collapse border border-slate-300">
+        <thead className="bg-slate-100">
+          {mode === "stock" ? (
+            <tr>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">#</th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Code" : "รหัส"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Item Name" : "ชื่อของใช้"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm text-right">
+                {isEn ? "In Stock" : "คงเหลือ"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Unit" : "หน่วยนับ"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Status" : "สถานะ"}
+              </th>
+            </tr>
+          ) : (
+            <tr>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">#</th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Timestamp" : "วันเวลา"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "User" : "ผู้ใช้งาน"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Action" : "ประเภท"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
+                {isEn ? "Details" : "รายละเอียด"}
+              </th>
+              <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm text-right">
+                {isEn ? "Qty" : "จำนวน"}
+              </th>
+            </tr>
+          )}
+        </thead>
+        <tbody className="divide-y divide-slate-200">
+          {mode === "stock" ? (
+            items.map((item, idx) => {
+              const isLow = item.quantity < item.min_qty;
+              return (
+                <tr key={item.id}>
+                  <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-center">
+                    {idx + 1}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm">
+                    {item.item_code}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                    {item.name}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-right">
+                    {item.quantity.toLocaleString()}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                    {item.unit}
+                  </td>
+                  <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                    {isLow
+                      ? isEn
+                        ? `Low (< ${item.min_qty})`
+                        : `ใกล้หมด (< ${item.min_qty})`
+                      : isEn
+                        ? "Normal"
+                        : "ปกติ"}
+                  </td>
+                </tr>
+              );
+            })
+          ) : filteredLogs.length === 0 ? (
+            <tr>
+              <td
+                colSpan={6}
+                className="border border-slate-200 px-3 py-6 text-center text-body-md text-slate-500"
+              >
+                {isEn ? "No logs in selected date range" : "ไม่พบประวัติในช่วงวันที่ที่เลือก"}
+              </td>
+            </tr>
+          ) : (
+            filteredLogs.slice(0, 500).map((l, idx) => (
+              <tr key={l.id}>
+                <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-center">
+                  {idx + 1}
+                </td>
+                <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm">
+                  {l.timestamp.replace("T", " ").slice(0, 19)}
+                </td>
+                <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                  {l.actor_username}
+                </td>
+                <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                  {getActionLabel(l.action_type, lang)}
+                </td>
+                <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
+                  {l.target_name}
+                  {l.detail ? ` — ${l.detail}` : ""}
+                </td>
+                <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-right">
+                  {l.quantity_change === null
+                    ? "-"
+                    : l.quantity_change > 0
+                      ? `+${l.quantity_change}`
+                      : l.quantity_change}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+
+      <div className="grid grid-cols-2 gap-8 pt-6 mt-2 text-center text-body-sm text-slate-700">
+        <div>
+          <div className="mb-6">ลงชื่อ ......................................................</div>
+          <div>( ผู้จัดทำรายงาน / Prepared by )</div>
+        </div>
+        <div>
+          <div className="mb-6">ลงชื่อ ......................................................</div>
+          <div>( ผู้ตรวจสอบ / Approved by )</div>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="fixed inset-0 z-50 bg-light-inverse-surface/65 flex items-center justify-center p-4">
+    <>
+      <div className="fixed inset-0 z-50 bg-light-inverse-surface/65 flex items-center justify-center p-4">
       <div className="w-full max-w-4xl bg-light-surface-container-lowest border border-light-outline-variant rounded p-6 flex flex-col gap-4 max-h-[92vh]">
         <div className="flex items-center justify-between border-b border-light-outline-variant pb-3 shrink-0">
           <div>
@@ -203,168 +365,9 @@ export function PrintReportModal({
           </div>
         )}
 
-        {/* Printable A4 Sheet */}
+        {/* Printable A4 Sheet Preview */}
         <div className="flex-1 overflow-auto border border-light-outline-variant rounded bg-light-surface-container p-4">
-          <div
-            id="print-report-paper"
-            className="bg-white text-slate-900 border border-slate-300 rounded p-6 mx-auto max-w-3xl flex flex-col gap-4"
-          >
-            <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-3">
-              <div>
-                <div className="font-headline text-headline-md text-slate-900">
-                  {mode === "stock"
-                    ? isEn
-                      ? "StockFlow TH — Inventory Balance Report"
-                      : "รายงานยอดคงเหลือคลังของใช้ StockFlow TH"
-                    : isEn
-                      ? "StockFlow TH — Activity Log Report"
-                      : "รายงานบันทึกประวัติการทำงาน StockFlow TH"}
-                </div>
-                <div className="text-body-sm text-slate-600 mt-0.5">
-                  {mode === "stock"
-                    ? isEn
-                      ? `Total ${items.length.toLocaleString()} items`
-                      : `จำนวนรายการทั้งหมด ${items.length.toLocaleString()} รายการ`
-                    : `${rangeLabel} (${filteredLogs.length.toLocaleString()} ${isEn ? "rows" : "รายการ"})`}
-                </div>
-              </div>
-              <div className="text-right text-body-sm text-slate-600 font-mono">
-                <div>
-                  {isEn ? "Printed:" : "พิมพ์เมื่อ:"} {currentTimestamp}
-                </div>
-                <div>
-                  {isEn ? "Prepared by:" : "ผู้จัดทำ:"} {actorUsername}
-                </div>
-              </div>
-            </div>
-
-            <table className="w-full text-left border-collapse border border-slate-300">
-              <thead className="bg-slate-100">
-                {mode === "stock" ? (
-                  <tr>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">#</th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Code" : "รหัส"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Item Name" : "ชื่อของใช้"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm text-right">
-                      {isEn ? "In Stock" : "คงเหลือ"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Unit" : "หน่วยนับ"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Status" : "สถานะ"}
-                    </th>
-                  </tr>
-                ) : (
-                  <tr>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">#</th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Timestamp" : "วันเวลา"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "User" : "ผู้ใช้งาน"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Action" : "ประเภท"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm">
-                      {isEn ? "Details" : "รายละเอียด"}
-                    </th>
-                    <th className="border border-slate-300 px-2.5 py-2 font-label text-label-sm text-right">
-                      {isEn ? "Qty" : "จำนวน"}
-                    </th>
-                  </tr>
-                )}
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {mode === "stock" ? (
-                  items.map((item, idx) => {
-                    const isLow = item.quantity < item.min_qty;
-                    return (
-                      <tr key={item.id}>
-                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-center">
-                          {idx + 1}
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm">
-                          {item.item_code}
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                          {item.name}
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-right">
-                          {item.quantity.toLocaleString()}
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                          {item.unit}
-                        </td>
-                        <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                          {isLow
-                            ? isEn
-                              ? `Low (< ${item.min_qty})`
-                              : `ใกล้หมด (< ${item.min_qty})`
-                            : isEn
-                              ? "Normal"
-                              : "ปกติ"}
-                        </td>
-                      </tr>
-                    );
-                  })
-                ) : filteredLogs.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={6}
-                      className="border border-slate-200 px-3 py-6 text-center text-body-md text-slate-500"
-                    >
-                      {isEn ? "No logs in selected date range" : "ไม่พบประวัติในช่วงวันที่ที่เลือก"}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredLogs.slice(0, 500).map((l, idx) => (
-                    <tr key={l.id}>
-                      <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-center">
-                        {idx + 1}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm">
-                        {l.timestamp.replace("T", " ").slice(0, 19)}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                        {l.actor_username}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                        {getActionLabel(l.action_type, lang)}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 text-body-sm">
-                        {l.target_name}
-                        {l.detail ? ` — ${l.detail}` : ""}
-                      </td>
-                      <td className="border border-slate-200 px-2.5 py-1.5 font-mono text-mono-sm text-right">
-                        {l.quantity_change === null
-                          ? "-"
-                          : l.quantity_change > 0
-                            ? `+${l.quantity_change}`
-                            : l.quantity_change}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-
-            <div className="grid grid-cols-2 gap-8 pt-6 mt-2 text-center text-body-sm text-slate-700">
-              <div>
-                <div className="mb-6">ลงชื่อ ......................................................</div>
-                <div>( ผู้จัดทำรายงาน / Prepared by )</div>
-              </div>
-              <div>
-                <div className="mb-6">ลงชื่อ ......................................................</div>
-                <div>( ผู้ตรวจสอบ / Approved by )</div>
-              </div>
-            </div>
-          </div>
+          {paperContent}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -422,7 +425,14 @@ export function PrintReportModal({
             </button>
           </div>
         </div>
+        </div>
       </div>
-    </div>
+      {createPortal(
+        <div id="print-only-portal" className="hidden print:block">
+          {paperContent}
+        </div>,
+        document.body
+      )}
+    </>
   );
 }
