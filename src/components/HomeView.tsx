@@ -142,18 +142,10 @@ export function HomeView({
               analytics
             </span>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
-            <div className="sm:col-span-2 p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
-              <div className="text-body-sm text-light-on-surface-variant">{t.statItemsLabel}</div>
-              <div className="font-mono text-mono-md text-light-primary tabular-nums whitespace-nowrap">
-                {stats.active_products.toLocaleString()} / {stats.max_products.toLocaleString()}
-              </div>
-            </div>
-            <div className="sm:col-span-3 p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
-              <div className="text-body-sm text-light-on-surface-variant">{t.statLogsLabel}</div>
-              <div className="font-mono text-mono-md text-light-on-surface tabular-nums whitespace-nowrap">
-                {stats.total_logs.toLocaleString()} / {stats.max_logs.toLocaleString()}
-              </div>
+          <div className="p-3 rounded bg-light-surface-container-low border border-light-outline-variant">
+            <div className="text-body-sm text-light-on-surface-variant">{t.statItemsLabel}</div>
+            <div className="font-mono text-headline-sm text-light-primary tabular-nums whitespace-nowrap">
+              {stats.active_products.toLocaleString()} / {stats.max_products.toLocaleString()}
             </div>
           </div>
         </div>

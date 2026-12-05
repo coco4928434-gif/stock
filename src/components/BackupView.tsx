@@ -9,10 +9,11 @@ interface BackupViewProps {
   userRole: Role;
   lang: Lang;
   onRefresh: () => Promise<void>;
+  onRestored: () => Promise<void>;
   onToast: (msg: string, type?: "success" | "error") => void;
 }
 
-export function BackupView({ userRole, lang, onRefresh, onToast }: BackupViewProps) {
+export function BackupView({ userRole, lang, onRefresh, onRestored, onToast }: BackupViewProps) {
   const t = getT(lang);
   const isEn = lang === "en";
   const isAdmin = userRole === "admin";
@@ -169,12 +170,7 @@ export function BackupView({ userRole, lang, onRefresh, onToast }: BackupViewPro
       } else {
         await api.restoreBackupJson(target.payload);
       }
-      await Promise.all([loadDbInfo(), onRefresh()]);
-      onToast(
-        isEn
-          ? "All items, photos, users, avatars, and logs restored!"
-          : "กู้คืนข้อมูลทั้งหมดสำเร็จ ของใช้ รูปภาพ ผู้ใช้ และประวัติกลับมาครบแล้ว"
-      );
+      await onRestored();
     } catch (err) {
       onToast(extractErrorMessage(err), "error");
     } finally {

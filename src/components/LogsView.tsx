@@ -107,9 +107,6 @@ export function LogsView({
             <p className="text-body-md text-light-on-surface-variant">{t.logSubtitle}</p>
           </div>
           <div className="flex items-center gap-3">
-            <span className="font-mono text-mono-md px-3 py-1.5 rounded bg-light-surface-container text-light-on-surface tabular-nums">
-              {data.total_count.toLocaleString()} / {data.max_limit.toLocaleString()}
-            </span>
             <button
               type="button"
               onClick={() => setPrintModalOpen(true)}

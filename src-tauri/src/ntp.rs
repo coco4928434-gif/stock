@@ -1,22 +1,65 @@
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, TimeZone, Utc};
 use std::net::{ToSocketAddrs, UdpSocket};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::models::TimeResult;
 
 const NTP_SERVER: &str = "time.windows.com:123";
 const NTP_UNIX_EPOCH_DIFF: u64 = 2_208_988_800;
 const NTP_TIMEOUT_MS: u64 = 2_500;
+const NTP_CACHE_OK_SECS: u64 = 300;
+const NTP_CACHE_FAIL_SECS: u64 = 60;
 
-/// Queries `time.windows.com` via SNTP v4 (UDP port 123) with a short timeout.
-/// Automatically falls back to the local system clock when offline or timed out.
+struct NtpCacheEntry {
+    is_ntp: bool,
+    offset_ms: i64,
+    checked_at: Instant,
+}
+
+static NTP_CACHE: OnceLock<Mutex<Option<NtpCacheEntry>>> = OnceLock::new();
+
+fn ntp_cache() -> &'static Mutex<Option<NtpCacheEntry>> {
+    NTP_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn time_result_from_offset(offset_ms: i64, is_ntp: bool) -> TimeResult {
+    let adjusted = Local::now() + ChronoDuration::milliseconds(offset_ms);
+    TimeResult {
+        timestamp: adjusted.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        display_timestamp: adjusted.format("%Y-%m-%d %H:%M:%S").to_string(),
+        time_source: if is_ntp { "NTP" } else { "LOCAL" }.to_string(),
+        offset_ms: if is_ntp { offset_ms } else { 0 },
+    }
+}
+
+/// Queries `time.windows.com` via SNTP v4 (UDP port 123) with a short timeout
+/// and caches the offset/offline status to prevent repeated UI delays when offline.
 pub fn fetch_time_or_local() -> TimeResult {
+    if let Ok(guard) = ntp_cache().lock() {
+        if let Some(ref entry) = *guard {
+            let ttl = if entry.is_ntp {
+                Duration::from_secs(NTP_CACHE_OK_SECS)
+            } else {
+                Duration::from_secs(NTP_CACHE_FAIL_SECS)
+            };
+            if entry.checked_at.elapsed() < ttl {
+                return time_result_from_offset(entry.offset_ms, entry.is_ntp);
+            }
+        }
+    }
+
     match query_sntp(NTP_SERVER, Duration::from_millis(NTP_TIMEOUT_MS)) {
         Ok(ntp_utc) => {
-            let local_now = Local::now();
-            let ntp_local: DateTime<Local> = ntp_utc.with_timezone(&Local);
             let offset_ms = ntp_utc.timestamp_millis() - Utc::now().timestamp_millis();
-            let _ = local_now;
+            if let Ok(mut guard) = ntp_cache().lock() {
+                *guard = Some(NtpCacheEntry {
+                    is_ntp: true,
+                    offset_ms,
+                    checked_at: Instant::now(),
+                });
+            }
+            let ntp_local: DateTime<Local> = ntp_utc.with_timezone(&Local);
             TimeResult {
                 timestamp: ntp_local.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
                 display_timestamp: ntp_local.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -24,7 +67,16 @@ pub fn fetch_time_or_local() -> TimeResult {
                 offset_ms,
             }
         }
-        Err(_) => local_time_result(),
+        Err(_) => {
+            if let Ok(mut guard) = ntp_cache().lock() {
+                *guard = Some(NtpCacheEntry {
+                    is_ntp: false,
+                    offset_ms: 0,
+                    checked_at: Instant::now(),
+                });
+            }
+            local_time_result()
+        }
     }
 }
 
@@ -59,7 +111,6 @@ fn query_sntp(addr: &str, timeout: Duration) -> Result<DateTime<Utc>, String> {
         .set_write_timeout(Some(timeout))
         .map_err(|e| format!("Set write timeout failed: {e}"))?;
 
-    // SNTP v4 client request: LI=0, VN=4, Mode=3 -> 0b00_100_011 = 0x23 (or 0x1B for v3)
     let mut packet = [0u8; 48];
     packet[0] = 0x23;
 
@@ -75,7 +126,8 @@ fn query_sntp(addr: &str, timeout: Duration) -> Result<DateTime<Utc>, String> {
         return Err("Invalid NTP packet length".to_string());
     }
 
-    let secs_since_1900 = u32::from_be_bytes([packet[40], packet[41], packet[42], packet[43]]) as u64;
+    let secs_since_1900 =
+        u32::from_be_bytes([packet[40], packet[41], packet[42], packet[43]]) as u64;
     let frac = u32::from_be_bytes([packet[44], packet[45], packet[46], packet[47]]) as u64;
 
     if secs_since_1900 < NTP_UNIX_EPOCH_DIFF {

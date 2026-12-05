@@ -461,6 +461,14 @@ export function App() {
               userRole={user.role}
               lang={prefs.lang}
               onRefresh={refreshData}
+              onRestored={async () => {
+                await handleLogout();
+                showToast(
+                  prefs.lang === "en"
+                    ? "Data restored! Please sign in again with an account from the restored database."
+                    : "กู้คืนข้อมูลสำเร็จ กรุณาเข้าสู่ระบบใหม่อีกครั้งด้วยบัญชีจากฐานข้อมูลที่กู้คืน"
+                );
+              }}
               onToast={showToast}
             />
           )}

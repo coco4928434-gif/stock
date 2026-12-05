@@ -145,8 +145,13 @@ html.dark textarea {
   @apply bg-dark-surface-container-low text-dark-on-surface border-dark-outline;
 }
 
-/* A4 Print Support */
+/* A4 Print Support (multi-page friendly) */
 @media print {
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+  }
   body * {
     visibility: hidden !important;
   }
@@ -159,6 +164,9 @@ html.dark textarea {
     left: 0 !important;
     top: 0 !important;
     width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
